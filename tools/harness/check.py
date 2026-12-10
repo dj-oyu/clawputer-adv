@@ -85,7 +85,7 @@ def check_format() -> list[str]:
         for base in (ROOT / "components", ROOT / "main", TEST_DIR)
         if base.exists()
         for p in sorted(base.rglob("*"))
-        if p.suffix in {".c", ".h"} and "upstream" not in p.parts
+        if p.suffix in {".c", ".h"} and not ({"upstream", "mu", "mu_ttf"} & set(p.parts))
     ]
     if not files:
         return errors

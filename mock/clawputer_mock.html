@@ -392,6 +392,7 @@
     <button onclick="togglePixelCrisp()" id="btnCrisp" class="active">Pixelated</button>
     <button onclick="toggleExtLcd()" id="btnExtLcd" class="active">🖥 Ext LCD (MSP2807 320×240)</button>
     <button onclick="toggleEmuBridge()" id="btnEmu">⚡ Connect esp-emu</button>
+    <button onclick="toggleMuFb()" id="btnMuFb">🖼 Live mu FB</button>
     <button onclick="toggleAudio()" id="btnAudio" class="accent">♪ Play BGM</button>
   </div>
 </header>
@@ -1684,6 +1685,44 @@
     heapLargest: null,
     modelDramKb: null,
     safety: true,
+    fbMode: false,
+    fbStrips: 0,
+  };
+  const emuFbData = ctx.createImageData(W, H);
+
+  function decodeRgb565Strip(x, y, w, h, b64) {
+    const bin = atob(b64);
+    const dst = emuFbData.data;
+    let p = 0;
+    for (let row = 0; row < h; row++) {
+      const dy = y + row;
+      if (dy < 0 || dy >= H) { p += w * 2; continue; }
+      for (let col = 0; col < w; col++) {
+        const dx = x + col;
+        const lo = bin.charCodeAt(p++) & 0xff;
+        const hi = bin.charCodeAt(p++) & 0xff;
+        if (dx < 0 || dx >= W) continue;
+        const rgb565 = (hi << 8) | lo;
+        const r = ((rgb565 >> 11) & 0x1f) * 255 / 31;
+        const g = ((rgb565 >> 5) & 0x3f) * 255 / 63;
+        const b = (rgb565 & 0x1f) * 255 / 31;
+        const idx = (dy * W + dx) * 4;
+        dst[idx] = r;
+        dst[idx + 1] = g;
+        dst[idx + 2] = b;
+        dst[idx + 3] = 255;
+      }
+    }
+    emu.fbStrips++;
+  }
+
+  window.toggleMuFb = () => {
+    emu.fbMode = !emu.fbMode;
+    document.getElementById('btnMuFb').classList.toggle('active', emu.fbMode);
+    if (emu.connected) {
+      emuSend(emu.fbMode ? 'FB_ON' : 'FB_OFF');
+    }
+    addLog('MU', `Live mu RGB565 FB -> ${emu.fbMode ? 'ON (240x135 from QEMU)' : 'OFF (JS Mock Canvas)'}`, 'log-sys');
   };
 
   function emuSend(cmd) {
@@ -1721,6 +1760,10 @@
       try {
         const msg = JSON.parse(ev.data);
         if (msg.tag === 'uart') return;
+        if (msg.tag === 'fb') {
+          decodeRgb565Strip(msg.x, msg.y, msg.w, msg.h, msg.b64);
+          return;
+        }
         emu.heapFree = msg.heap_free;
         emu.heapLargest = msg.heap_largest;
         emu.modelDramKb = msg.model_dram_kb;
@@ -4214,6 +4257,13 @@
     os.bgPhase += dt * (1.0 - os.quiet * 0.72);
 
     ctx.clearRect(0, 0, W, H);
+
+    if (emu.fbMode && emu.connected && emu.fbStrips > 0) {
+      ctx.putImageData(emuFbData, 0, 0);
+      if (os.extLcd) drawMspDisplay(t);
+      requestAnimationFrame(frame);
+      return;
+    }
 
     if (os.screen === 'stage3d') {
       renderThree(t);

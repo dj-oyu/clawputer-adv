@@ -1,6 +1,7 @@
 #include "cp_core.h"
 #include "cp_note.h"
 #include "cp_qjs.h"
+#include "cp_ui.h"
 
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
@@ -142,6 +143,33 @@ static const ev_map_t EV_MAP[] = {
 };
 
 static cp_note_t g_note;
+static volatile bool g_fb_stream = false;
+
+static void emu_strip_cb(int x, int y, int w, int h, const uint16_t *rgb565, void *user) {
+    (void)user;
+    if (!g_fb_stream || !rgb565 || w <= 0 || h <= 0) {
+        return;
+    }
+    static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const uint8_t *src = (const uint8_t *)rgb565;
+    size_t nbytes = (size_t)w * (size_t)h * 2u;
+    printf("CPFB:%d,%d,%d,%d,", x, y, w, h);
+    for (size_t i = 0; i < nbytes; i += 3u) {
+        uint32_t v = (uint32_t)src[i] << 16;
+        if (i + 1u < nbytes) {
+            v |= (uint32_t)src[i + 1u] << 8;
+        }
+        if (i + 2u < nbytes) {
+            v |= (uint32_t)src[i + 2u];
+        }
+        putchar(B64[(v >> 18) & 0x3Fu]);
+        putchar(B64[(v >> 12) & 0x3Fu]);
+        putchar((i + 1u < nbytes) ? B64[(v >> 6) & 0x3Fu] : '=');
+        putchar((i + 2u < nbytes) ? B64[v & 0x3Fu] : '=');
+    }
+    putchar('\n');
+    fflush(stdout);
+}
 
 static void json_escape(const char *src, char *dst, size_t dst_size) {
     if (dst_size == 0u) {
@@ -214,7 +242,28 @@ static void handle_line(cp_world_t *w, char *line) {
     if (strcmp(cmd, "RESET") == 0) {
         cp_init(w);
         cp_note_init(&g_note);
+        cp_ui_sync(w, &g_note);
         emit_state("reset", true, w);
+        return;
+    }
+    if (strcmp(cmd, "FB_ON") == 0) {
+        g_fb_stream = true;
+        cp_ui_invalidate_all();
+        emit_state("FB_ON", true, w);
+        return;
+    }
+    if (strcmp(cmd, "FB_OFF") == 0) {
+        g_fb_stream = false;
+        emit_state("FB_OFF", true, w);
+        return;
+    }
+    if (strcmp(cmd, "FRAME") == 0) {
+        bool prev = g_fb_stream;
+        g_fb_stream = true;
+        cp_ui_invalidate_all();
+        vTaskDelay(pdMS_TO_TICKS(60));
+        g_fb_stream = prev;
+        emit_state("FRAME", true, w);
         return;
     }
     if (strcmp(cmd, "NOTE_SET") == 0 && n >= 2) {
@@ -238,6 +287,7 @@ static void handle_line(cp_world_t *w, char *line) {
             }
         }
         bool ok = cp_note_set_cell(&g_note, a0, p);
+        cp_ui_sync(w, &g_note);
         emit_state("NOTE_SET", ok, w);
         return;
     }
@@ -245,6 +295,7 @@ static void handle_line(cp_world_t *w, char *line) {
         cp_qjs_result_t res;
         memset(&res, 0, sizeof(res));
         bool ok = cp_note_eval_cell(&g_note, w, a0, (n >= 3 && a1 != 0), NULL, &res);
+        cp_ui_sync(w, &g_note);
         emit_note_eval(a0, ok, &res, &g_note, w);
         return;
     }
@@ -252,6 +303,7 @@ static void handle_line(cp_world_t *w, char *line) {
         if (strcmp(cmd, EV_MAP[i].name) == 0) {
             cp_event_t ev = {EV_MAP[i].kind, a0, a1};
             bool ok = cp_apply(w, ev);
+            cp_ui_sync(w, &g_note);
             emit_state(cmd, ok, w);
             return;
         }
@@ -266,6 +318,11 @@ void app_main(void) {
     cp_world_t world;
     cp_init(&world);
     cp_note_init(&g_note);
+
+    esp_lcd_panel_handle_t panel = NULL;
+    if (cp_emu_panel_new(CP_UI_WIDTH, CP_UI_HEIGHT, emu_strip_cb, NULL, &panel) == ESP_OK) {
+        cp_ui_init(panel, NULL, false, &world, &g_note);
+    }
     emit_state("ready", true, &world);
 
     char buf[512];

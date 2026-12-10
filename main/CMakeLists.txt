@@ -1,7 +1,7 @@
 idf_component_register(
     SRCS "main.c"
     INCLUDE_DIRS "."
-    REQUIRES cp_core cp_qjs cp_note esp_driver_uart esp_timer
+    REQUIRES cp_core cp_qjs cp_note cp_ui esp_driver_uart esp_timer
 )
 
 if(CONFIG_CLAWPUTER_QEMU)

@@ -155,6 +155,18 @@ uartSock.on('data', (chunk) => {
       const jsonStr = line.slice(7);
       lastStateJson = jsonStr;
       broadcast(jsonStr);
+    } else if (line.startsWith('CPFB:')) {
+      const parts = line.slice(5).split(',');
+      if (parts.length === 5) {
+        broadcast(JSON.stringify({
+          tag: 'fb',
+          x: Number(parts[0]),
+          y: Number(parts[1]),
+          w: Number(parts[2]),
+          h: Number(parts[3]),
+          b64: parts[4],
+        }));
+      }
     } else if (line.trim().length > 0) {
       broadcast(JSON.stringify({ tag: 'uart', line }));
     }
