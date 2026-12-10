@@ -1,3 +1,9 @@
 [submodule "components/quickjs-ng/upstream"]
 	path = components/quickjs-ng/upstream
 	url = https://github.com/quickjs-ng/quickjs.git
+[submodule "third_party/minimp3"]
+	path = third_party/minimp3
+	url = https://github.com/lieff/minimp3.git
+[submodule "third_party/opus"]
+	path = third_party/opus
+	url = https://github.com/xiph/opus.git

@@ -1,7 +1,10 @@
+#include "cp_audio.h"
 #include "cp_core.h"
+#include "cp_net.h"
 #include "cp_note.h"
 #include "cp_qjs.h"
 #include "cp_ui.h"
+#include "ime_core.h"
 
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
@@ -143,6 +146,9 @@ static const ev_map_t EV_MAP[] = {
 };
 
 static cp_note_t g_note;
+static cp_audio_t g_audio;
+static cp_audio_codec_t g_codec = CP_CODEC_MP3;
+static ime_t g_ime;
 static volatile bool g_fb_stream = false;
 
 static void emu_strip_cb(int x, int y, int w, int h, const uint16_t *rgb565, void *user) {
@@ -299,10 +305,29 @@ static void handle_line(cp_world_t *w, char *line) {
         emit_note_eval(a0, ok, &res, &g_note, w);
         return;
     }
+    if (strcmp(cmd, "WIFI_SCAN") == 0) {
+        cp_wifi_ap_t aps[4];
+        size_t cnt = 0u;
+        esp_err_t err = cp_net_scan(aps, 4u, &cnt);
+        size_t free_b = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        printf("CPJSON:{\"tag\":\"WIFI_SCAN\",\"applied\":%s,\"count\":%u,\"first_ssid\":\"%s\","
+               "\"heap_free\":%u,\"safety\":%s}\n",
+               err == ESP_OK ? "true" : "false", (unsigned)cnt, cnt > 0u ? aps[0].ssid : "",
+               (unsigned)free_b, cp_safety_ok(w) ? "true" : "false");
+        fflush(stdout);
+        return;
+    }
+    if (strcmp(cmd, "AUDIO_CODEC") == 0 && n >= 2) {
+        g_codec = (a0 == 2) ? CP_CODEC_OPUS : CP_CODEC_MP3;
+        bool ok = cp_audio_sync_world(&g_audio, w, g_codec);
+        emit_state("AUDIO_CODEC", ok, w);
+        return;
+    }
     for (size_t i = 0; i < sizeof(EV_MAP) / sizeof(EV_MAP[0]); i++) {
         if (strcmp(cmd, EV_MAP[i].name) == 0) {
             cp_event_t ev = {EV_MAP[i].kind, a0, a1};
             bool ok = cp_apply(w, ev);
+            cp_audio_sync_world(&g_audio, w, g_codec);
             cp_ui_sync(w, &g_note);
             emit_state(cmd, ok, w);
             return;
@@ -318,6 +343,9 @@ void app_main(void) {
     cp_world_t world;
     cp_init(&world);
     cp_note_init(&g_note);
+    cp_audio_init(&g_audio);
+    ime_init(&g_ime);
+    cp_net_init();
 
     esp_lcd_panel_handle_t panel = NULL;
     if (cp_emu_panel_new(CP_UI_WIDTH, CP_UI_HEIGHT, emu_strip_cb, NULL, &panel) == ESP_OK) {

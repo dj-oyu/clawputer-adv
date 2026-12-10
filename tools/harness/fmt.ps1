@@ -11,7 +11,7 @@ if (-not $cf) {
 }
 
 $files = Get-ChildItem -Path "$root\components", "$root\main", "$root\test" -Recurse -Include *.c,*.h -ErrorAction SilentlyContinue |
-         Where-Object { $_.FullName -notmatch '\\(upstream|mu|mu_ttf)\\' } |
+         Where-Object { $_.FullName -notmatch '\\(upstream|mu|mu_ttf|ime_core|skk_core|minimp3|opus)\\' } |
          Select-Object -ExpandProperty FullName
 if ($files.Count -eq 0) {
     Write-Host "[fmt] No C/H files found."

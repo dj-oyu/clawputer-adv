@@ -82,4 +82,19 @@ $noteExe = "$outDir\cp_note_test.exe"
     -o $noteExe
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $noteExe
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# 3e. cp_ime (ime_core + skk_core) tests
+$imeExe = "$outDir\cp_ime_test.exe"
+& $zig cc -std=c11 -O1 -g -Wall -Wextra -Werror -Wpedantic `
+    -fsanitize=undefined -fno-sanitize-trap=undefined `
+    -I"$root\components\ime_core\include" `
+    -I"$root\components\skk_core\include" `
+    "$root\components\ime_core\ime_core.c" `
+    "$root\components\skk_core\skk_kana.c" `
+    "$root\components\skk_core\skk_dict.c" `
+    "$root\test\host\cp_ime_test.c" `
+    -o $imeExe
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& $imeExe
 exit $LASTEXITCODE
