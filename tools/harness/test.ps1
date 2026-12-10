@@ -59,6 +59,7 @@ $qjsExe = "$outDir\cp_qjs_test.exe"
     -I"$qjsDir" `
     "$root\components\cp_core\cp_core.c" `
     "$root\components\cp_qjs\cp_qjs.c" `
+    "$root\components\cp_qjs\cp_qjs_hw.c" `
     "$root\test\host\cp_qjs_test.c" `
     @qjsObjs `
     -o $qjsExe
@@ -76,6 +77,7 @@ $noteExe = "$outDir\cp_note_test.exe"
     -I"$qjsDir" `
     "$root\components\cp_core\cp_core.c" `
     "$root\components\cp_qjs\cp_qjs.c" `
+    "$root\components\cp_qjs\cp_qjs_hw.c" `
     "$root\components\cp_note\cp_note.c" `
     "$root\test\host\cp_note_test.c" `
     @qjsObjs `
