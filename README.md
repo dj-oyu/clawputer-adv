@@ -1,20 +1,22 @@
 # clawputer-adv
 
-M5Stack Cardputer ADV（ESP32-S3FN8、PSRAM なし、240×135 LCD）向けの次世代ファームウェアプロジェクト。
+M5Stack Cardputer ADV（ESP32-S3FN8、PSRAM なし、240×135 LCD ＋ 外部 MSP2807 320×240 対応）向けの次世代ファームウェアプロジェクト。
 
-## コンセプト（検討中）
+## ドキュメントとモック
 
-- **UI / 描画基盤**: 自作 retained-mode UI エンジン `mu` に一本化（Cardputer ADV の GDMA 直接ストリップ転送＋キーボードナビゲーション対応）
-- **アバター中心設計**: 共通の `AvatarState` を持つ 2D / 3D デュアルレンダラ
-  - 常駐は軽量な **ベクター＋バネ物理の 2D アバター**
-  - ステージ／鑑賞／ダンス時は **3D（`ayatsuri` コア）** に切替
-- **PSP 的メディア・背景体験**: 常駐 MP3/Opus 音声サービス＋時間帯・音楽連動の背景シーン（どの画面からもショートカット 1 発でミニ HUD 操作可能）
-- **`zclaw` × QuickJS サンドボックス**: upstream 素の QuickJS を AI エージェントのハードウェアハック用ツール（GPIO/I2C/UART/ADC 等のワンショット実行＆定期プローブ、内部バス保護ガード付き）として統合
-- **実用アプリ**: BGM 付きで読める EPUB リーダー（＋設定・Wi-Fi・SKK 入力）
-- **メモリ調停（334 KiB）**: 両立を目指しつつ、逼迫時は `zclaw` 優先で重い背景や MP3 を優雅に退避（Yield）→ 復帰
+* **仕様書**: [docs/spec.md](docs/spec.md)
+* **Quint 形式仕様**: [spec/clawputer.qnt](spec/clawputer.qnt) / [spec/clawputer_test.qnt](spec/clawputer_test.qnt)
+* **インタラクティブ HTML モック**: [mock/clawputer_mock.html](mock/clawputer_mock.html)（実寸比デュアルスクリーン・Three.js 3D Signage・Web Audio・セル型 QuickJS ノートブック・DRAM シミュレータ）
 
-## インタラクティブモック
+## 開発・検証コマンド（TDD ハーネス）
 
-仕様を固める前に体験を検証するための HTML モック（240×135 ベース、Three.js 3D ステージ、Web Audio シンセ、DRAM 予算シミュレータ付き）：
+```powershell
+# フォーマット適用 (clang-format)
+pwsh -File tools/harness/fmt.ps1
 
-- `mock/clawputer_mock.html` をブラウザで開いて操作できます。
+# Lint + Format + Quint-C パリティ + Quint 検証 + C11 ホストテスト (zig cc + UBSan)
+pwsh -File tools/harness/test.ps1
+
+# Quint をスキップして C テストだけ高速に回す
+pwsh -File tools/harness/test.ps1 -SkipQuint
+```

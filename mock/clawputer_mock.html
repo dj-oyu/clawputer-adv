@@ -118,16 +118,18 @@
   .cardputer-shell {
     background: linear-gradient(160deg, #2b3140 0%, #1b1f2a 55%, #141720 100%);
     border: 2px solid #3c465c;
-    border-radius: 22px;
-    padding: 18px 22px 16px;
+    border-radius: 18px;
+    padding: 14px 20px 14px;
     box-shadow:
       0 26px 65px rgba(0, 0, 0, 0.65),
       inset 0 1px 1px rgba(255, 255, 255, 0.12);
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 14px;
+    gap: 12px;
     position: relative;
+    width: 100%;
+    max-width: 780px;
   }
   .shell-top-meta {
     width: 100%;
@@ -335,6 +337,45 @@
   .log-ok { color: #5ef29d; }
   .log-warn { color: #ffb84d; }
   .log-err { color: #ff6b86; }
+
+  /* External LCD (MSP2807 320x240) Dual-Screen Shell */
+  .msp-shell {
+    background: linear-gradient(160deg, #252c3b 0%, #171b26 100%);
+    border: 2px solid #3c4861;
+    border-radius: 18px;
+    padding: 12px 18px 14px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    transition: all 0.2s ease;
+    width: 100%;
+    max-width: 780px;
+  }
+  .msp-shell.hidden { display: none; }
+  .msp-wrap {
+    position: relative;
+    width: 640px;
+    height: 480px;
+    background: #000;
+    border-radius: 4px;
+    overflow: hidden;
+  }
+  .msp-wrap canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    image-rendering: pixelated;
+  }
+  .cable-bridge {
+    width: 48px;
+    height: 12px;
+    background: repeating-linear-gradient(90deg, #3c4861 0 4px, #1a2030 4px 8px);
+    border-radius: 3px;
+    opacity: 0.7;
+  }
+  .cable-bridge.hidden { display: none; }
 </style>
 </head>
 <body>
@@ -345,19 +386,34 @@
   </h1>
   <div class="header-controls">
     <span style="font-size:12px;color:var(--muted)">Scale:</span>
-    <button onclick="setScale(2)" id="sc2">2x</button>
-    <button onclick="setScale(3)" id="sc3" class="active">3x (720×405)</button>
-    <button onclick="setScale(4)" id="sc4">4x</button>
+    <button onclick="setScale(8)" id="sc8">Small</button>
+    <button onclick="setScale(10)" id="sc10" class="active">Physical Ratio (10px/mm)</button>
+    <button onclick="setScale(12)" id="sc12">Large</button>
     <button onclick="togglePixelCrisp()" id="btnCrisp" class="active">Pixelated</button>
+    <button onclick="toggleExtLcd()" id="btnExtLcd" class="active">🖥 Ext LCD (MSP2807 320×240)</button>
     <button onclick="toggleAudio()" id="btnAudio" class="accent">♪ Play BGM</button>
   </div>
 </header>
 
 <main>
   <section class="device-stage">
+    <!-- External LCD: MSP2807 (2.8" ILI9341 320x240 landscape) -->
+    <div class="msp-shell" id="mspShell">
+      <div class="shell-top-meta">
+        <span>EXT DISPLAY // MSP2807 2.8" (AA: 57.6×43.2mm · 320×240 · 141 PPI)</span>
+        <span class="grove-port" style="color:#8cdfff;border-color:#2f4c69">AREA ×6.7 vs BUILT-IN</span>
+      </div>
+      <div class="bezel">
+        <div class="msp-wrap" id="mspWrap">
+          <canvas id="canvasMsp" width="320" height="240"></canvas>
+        </div>
+      </div>
+    </div>
+    <div class="cable-bridge" id="cableBridge"></div>
+
     <div class="cardputer-shell">
       <div class="shell-top-meta">
-        <span>CLAWPUTER-ADV // ESP32-S3FN8 (NO PSRAM)</span>
+        <span>CLAWPUTER-ADV 1.14" (AA: 24.9×14.9mm · 240×135 · 240 PPI)</span>
         <span class="grove-port"><span class="led-dot" id="groveLed"></span>GROVE / EXT: I2C(0x3C,0x76) GPIO1=24.3°C</span>
       </div>
 
@@ -375,9 +431,12 @@
         <button class="keycap" onclick="dispatchKey('ArrowRight')"><kbd>→</kbd> Right</button>
         <button class="keycap" onclick="dispatchKey('Enter')"><kbd>Enter</kbd> Open</button>
         <button class="keycap" onclick="dispatchKey('Escape')"><kbd>Esc</kbd> Back</button>
-        <button class="keycap" onclick="dispatchKey('m')"><kbd>M</kbd> Music HUD</button>
-        <button class="keycap" onclick="dispatchKey('Tab')"><kbd>Tab</kbd> 2D/3D Stage</button>
+        <button class="keycap" onclick="dispatchKey('Alt+m')"><kbd>Alt+M</kbd> Music HUD</button>
+        <button class="keycap" onclick="dispatchKey('Tab')"><kbd>Tab</kbd> Signage (3D)</button>
         <button class="keycap" onclick="pokeAvatar()"><kbd>Space</kbd> Poke Avatar</button>
+        <button class="keycap" onclick="runNoteCell(false)"><kbd>F5</kbd> Run</button>
+        <button class="keycap" onclick="runNoteCell(true)"><kbd>Shift+↵</kbd> Run+Next</button>
+        <button class="keycap" onclick="shareNoteToAI()"><kbd>Ctrl+A</kbd> Share→AI</button>
       </div>
     </div>
 
@@ -396,6 +455,7 @@
         <button class="preset-chip" onclick="runScenario('guard')">🛡️ 保護ピン(LCD GPIO37)誤操作ガード</button>
         <button class="preset-chip" onclick="runScenario('alert')">⚠️ 異常温度シミュレーション発火</button>
         <button class="preset-chip" onclick="runScenario('dance')">💃 3D ステージで音楽にノって</button>
+        <button class="preset-chip" onclick="runNoteDemo()">✎ Note テキスト追記＋コード実行デモ</button>
       </div>
     </div>
   </section>
@@ -457,9 +517,12 @@
 <script>
 (() => {
   const W = 240, H = 135;
+  const MW = 320, MH = 240;
   const c2 = document.getElementById('canvas2d');
   const ctx = c2.getContext('2d');
   const c3 = document.getElementById('canvas3d');
+  const cMsp = document.getElementById('canvasMsp');
+  const mctx = cMsp.getContext('2d');
   const logBox = document.getElementById('logBox');
 
   function addLog(tag, msg, cls = 'log-sys') {
@@ -472,59 +535,870 @@
   }
   window.clearLog = () => { logBox.innerHTML = ''; };
 
-  const CATEGORIES = [
+  const sessions = [
     {
-      name: 'AVATAR',
-      items: [
-        { title: '3D STAGE', desc: 'FULL 3D AYATSURI VIEW', action: () => enterScreen('stage3d') },
-        { title: 'MOOD: HAPPY', desc: 'SPRING + EXPRESSION', action: () => { setMood('happy'); avatarSay('きぶん上々！'); } },
-        { title: 'MOOD: SLEEPY', desc: 'RELAXED IDLE', action: () => { setMood('sleepy'); avatarSay('ふわぁ…ねむい'); } },
+      id: 1,
+      title: 'I2C SENSOR SCAN',
+      meta: '2m ago · 2 devices',
+      messages: [
+        { role: 'sys', text: 'Session #1 resumed (QuickJS sandbox ready)' },
+        { role: 'user', text: 'I2C バスをスキャンして' },
+        { role: 'ai', text: 'I2C0 で 0x3C(OLED) と 0x76(BME280) を発見！' }
       ]
     },
     {
-      name: 'AGENT',
-      items: [
-        { title: 'ZCLAW CONSOLE', desc: 'AI + QUICKJS SANDBOX', action: () => enterScreen('agent') },
-        { title: 'I2C SCAN PROBE', desc: 'ONESHOT QUICKJS', action: () => runScenario('i2c') },
-        { title: 'GPIO1 MONITOR', desc: 'CRON 5S PROBE', action: () => runScenario('probe') },
+      id: 2,
+      title: 'GPIO1 TEMP WATCH',
+      meta: '18m ago · cron 5s',
+      messages: [
+        { role: 'sys', text: 'Session #2 resumed' },
+        { role: 'user', text: 'GPIO1 温度を 5秒ごとに監視して' },
+        { role: 'ai', text: 'sd:/probes/temp.js を登録済み (常駐RAM 0KB)' }
       ]
     },
     {
-      name: 'MEDIA',
-      items: [
-        { title: 'MUSIC HUD', desc: 'RESIDENT MP3 SERVICE', action: () => toggleMusicHud() },
-        { title: 'NEXT TRACK', desc: 'SWITCH BGM', action: () => nextTrack() },
-        { title: 'BG THEME', desc: 'CYCLE SCENE', action: () => cycleBg() },
-      ]
-    },
-    {
-      name: 'BOOKS',
-      items: [
-        { title: 'EPUB READER', desc: 'READ WITH RESIDENT BGM', action: () => enterScreen('epub') },
-        { title: 'BOOKMARK #1', desc: 'CH.2 SPRING PHYSICS', action: () => { epub.page = 1; enterScreen('epub'); } },
+      id: 3,
+      title: 'LCD PIN SAFETY',
+      meta: '1h ago · guard test',
+      messages: [
+        { role: 'sys', text: 'Session #3 resumed' },
+        { role: 'user', text: 'GPIO37 に HIGH を出力して' },
+        { role: 'ai', text: 'GPIO37 は LCD_SPI 予約ピンなのでブロックしたよ！' }
       ]
     }
   ];
 
+  const hwProbes = [
+    { id: 'gpio1_temp', name: 'gpio1_temp.js', target: 'G1/ADC', interval: 5.0, timer: 5.0, active: false, lastVal: '24.3°C', lastMs: 9 },
+    { id: 'i2c_health', name: 'i2c_ping.js',   target: 'I2C0',   interval: 10.0, timer: 10.0, active: true,  lastVal: '0x3C,0x76 OK', lastMs: 6 },
+    { id: 'btn_watch',  name: 'ext_pir.js',    target: 'G2/IN',  interval: 3.0, timer: 3.0, active: false, lastVal: 'LOW', lastMs: 4 },
+  ];
+
+  const hwPins = [
+    { pin: 'G1',  mode: 'ADC',  val: '24.3C', guarded: false },
+    { pin: 'G2',  mode: 'IN',   val: 'LOW',   guarded: false },
+    { pin: 'G13', mode: 'SDA',  val: 'I2C0',  guarded: false },
+    { pin: 'G15', mode: 'SCL',  val: 'I2C0',  guarded: false },
+    { pin: 'G37', mode: 'LOCK', val: 'LCD',   guarded: true  },
+    { pin: 'G40', mode: 'LOCK', val: 'SD',    guarded: true  },
+  ];
+
+  const endpoints = [
+    { id: 'anthropic',  name: 'Anthropic',    proto: 'ANTHROPIC', url: 'https://api.anthropic.com/v1/messages',             model: 'claude-opus-5-5', apiKey: 'sk-ant-api03-mock9a3f', builtin: true },
+    { id: 'openai',     name: 'OpenAI',       proto: 'OPENAI',    url: 'https://api.openai.com/v1/chat/completions',        model: 'gpt-5.4',         apiKey: '',                      builtin: true },
+    { id: 'openrouter', name: 'OpenRouter',   proto: 'OPENAI',    url: 'https://openrouter.ai/api/v1/chat/completions',     model: 'openrouter/auto', apiKey: '',                      builtin: true },
+    { id: 'ollama',     name: 'Home Ollama',  proto: 'OPENAI',    url: 'http://192.168.1.10:11434/v1/chat/completions',     model: 'qwen3:8b',        apiKey: '',                      builtin: false },
+  ];
+
+  const settings = {
+    wifi: true,
+    wifiSsid: 'HomeLab-5G',
+    wifiIp: '192.168.1.42',
+    wifiPass: '••••••••',
+    brightness: 100,
+    zclawPolicy: 'EXT_ONLY',
+    timeSync: true,
+    activeEndpointId: 'anthropic',
+  };
+
+  function getActiveEndpoint() {
+    return endpoints.find(ep => ep.id === settings.activeEndpointId) || endpoints[0];
+  }
+
+  const MOCK_APS = [
+    { ssid: 'HomeLab-5G',     rssi: -46, sec: 'WPA2' },
+    { ssid: 'PocketSpot_24G', rssi: -61, sec: 'WPA2' },
+    { ssid: 'M5Workshop',     rssi: -74, sec: 'WPA3' },
+    { ssid: 'Cafe_FreeWiFi',  rssi: -83, sec: 'OPEN' },
+  ];
+
+  function maskSecret(s) {
+    if (!s) return '(NOT SET)';
+    if (s.length <= 8) return '•'.repeat(s.length);
+    return s.slice(0, 6) + '…' + s.slice(-4);
+  }
+
+  // Reusable modal text input for Settings (Wi-Fi password, API token, custom endpoint, model name)
+  const textPrompt = {
+    active: false,
+    title: '',
+    hint: '',
+    value: '',
+    orig: '',
+    secret: false,
+    onSave: null,
+  };
+
+  function openTextPrompt({ title, hint, value, secret = false, onSave }) {
+    textPrompt.active = true;
+    textPrompt.title = title;
+    textPrompt.hint = hint || '';
+    textPrompt.value = value || '';
+    textPrompt.orig = value || '';
+    textPrompt.secret = secret;
+    textPrompt.onSave = onSave;
+  }
+
+  function closeTextPrompt(commit) {
+    if (!textPrompt.active) return;
+    const cb = textPrompt.onSave;
+    const val = textPrompt.value;
+    textPrompt.active = false;
+    textPrompt.onSave = null;
+    if (commit && cb) cb(val);
+  }
+
+  // Cell-based notes: each cell is { kind: 'text'|'code', lines: string[], output?: string, isErr?: boolean }
+  const notes = [
+    {
+      id: 1,
+      title: 'I2C配線メモ',
+      updated: 'today',
+      cells: [
+        { kind: 'text', lines: ['Grove: G13=SDA, G15=SCL', 'プルアップ内蔵あり'] },
+        { kind: 'code', lines: ['i2c.scan()'], output: '["0x3C(OLED)","0x76(BME280)"]', isErr: false },
+        { kind: 'code', lines: ['const t = gpio.read(1)', 't + " °C"'], output: '24.3 °C', isErr: false },
+      ]
+    },
+    {
+      id: 2,
+      title: 'PWMと計算メモ',
+      updated: 'yesterday',
+      cells: [
+        { kind: 'text', lines: ['LED PWM周波数チェック'] },
+        { kind: 'code', lines: ['(80e6 / 1024).toFixed(1) + " Hz"'], output: '78125.0 Hz', isErr: false },
+        { kind: 'code', lines: ['avatar.say("計算できたよ!")'] },
+      ]
+    },
+    {
+      id: 3,
+      title: '思いつき',
+      updated: '2d ago',
+      cells: [
+        { kind: 'text', lines: ['バネ物理のkとcを調整', '耳だけ遅れて揺れると可愛い'] },
+        { kind: 'code', lines: ['[1,2,3].map(x => x * x)'], output: '[1,4,9]', isErr: false },
+      ]
+    },
+  ];
+
+  const SETTING_DEFS = [
+    {
+      key: 'scene',
+      title: 'SCENE',
+      get: () => os.bg,
+      set: (v) => { os.bg = v; document.getElementById('bgSelect').value = v; updateDramUI(); },
+      format: (v) => v.toUpperCase(),
+      summary: 'ホーム・Quiet背景のテーマ',
+      options: [
+        { value: 'wave',   label: 'LEVEL WAVE',    desc: 'PSP多層ウェーブ · 音楽連動 (8K)' },
+        { value: 'ocean',  label: 'OCEAN + STARS', desc: '太陽時刻連動の海と星空 (8K)' },
+        { value: 'solar',  label: 'SOLAR SAIL',    desc: '宇宙と太陽帆 (8K)' },
+        { value: 'flower', label: 'FLOWER',        desc: '花びらパーティクル (32K / Quiet時退避)' },
+      ]
+    },
+    {
+      key: 'epProto',
+      title: 'API PROTOCOL',
+      get: () => getEditingEndpoint().proto,
+      set: (v) => { getEditingEndpoint().proto = v; },
+      format: (v) => v,
+      summary: 'エンドポイントの通信形式（Anthropic / OpenAI互換）',
+      options: [
+        { value: 'OPENAI',    label: 'OPENAI COMPAT', desc: '/v1/chat/completions · Ollama / vLLM / LiteLLM 等' },
+        { value: 'ANTHROPIC', label: 'ANTHROPIC API', desc: '/v1/messages · Claude API 互換プロキシ等' },
+      ]
+    },
+    {
+      key: 'wifi',
+      title: 'WI-FI RADIO',
+      get: () => settings.wifi,
+      set: (v) => { settings.wifi = v; updateDramUI(); },
+      format: (v) => v ? 'ON' : 'OFF',
+      summary: '無線LAN・zclaw通信の有効化',
+      options: [
+        { value: true,  label: 'ON (192.168.1.42)', desc: 'zclaw / SNTP 有効 · DRAM -37 KiB' },
+        { value: false, label: 'OFF (AIRPLANE)',    desc: '完全オフライン · DRAM +37 KiB 解放' },
+      ]
+    },
+    {
+      key: 'brightness',
+      title: 'BRIGHTNESS',
+      get: () => settings.brightness,
+      set: (v) => {
+        settings.brightness = v;
+        document.getElementById('screenWrap').style.filter = `brightness(${0.45 + v * 0.0055})`;
+        document.getElementById('mspWrap').style.filter = `brightness(${0.45 + v * 0.0055})`;
+      },
+      format: (v) => `${v}%`,
+      summary: '本体・外部LCDバックライト輝度',
+      options: [
+        { value: 100, label: '100% (MAX)',   desc: '屋外・明るい部屋向け' },
+        { value: 75,  label: '75% (NORMAL)', desc: '標準バランス' },
+        { value: 50,  label: '50% (DIM)',    desc: '省電力・夜間読書向け' },
+        { value: 25,  label: '25% (NIGHT)',  desc: '暗所向け低輝度' },
+      ]
+    },
+    {
+      key: 'zclawPolicy',
+      title: 'ZCLAW GUARD',
+      get: () => settings.zclawPolicy,
+      set: (v) => { settings.zclawPolicy = v; },
+      format: (v) => v,
+      summary: 'AI / QuickJS への物理ピン許可ポリシー',
+      options: [
+        { value: 'EXT_ONLY',  label: 'EXT_ONLY',  desc: 'Grove/EXTのみ許可 · LCD/SD/KBは完全保護' },
+        { value: 'READ_ONLY', label: 'READ_ONLY', desc: '全ピン読取のみ許可 · GPIO出力を禁止' },
+        { value: 'LOCKED',    label: 'LOCKED',    desc: '物理I/Oを全遮断（計算・メモ用途のみ）' },
+      ]
+    },
+    {
+      key: 'timeSync',
+      title: 'AUTO TIME SYNC',
+      get: () => settings.timeSync,
+      set: (v) => { settings.timeSync = v; },
+      format: (v) => v ? 'AUTO' : 'MANUAL',
+      summary: '太陽時刻（Solar Time）のSNTP自動同期',
+      options: [
+        { value: true,  label: 'AUTO (SNTP)', desc: '起動時にWi-Fi経由で自動同期' },
+        { value: false, label: 'MANUAL',      desc: 'RTC単独運用（無線を起動しない）' },
+      ]
+    },
+    {
+      key: 'volume',
+      title: 'AUDIO VOLUME',
+      get: () => Math.round(audio.volume * 100),
+      set: (v) => { audio.volume = v / 100; },
+      format: (v) => `${v}%`,
+      summary: '常駐MP3サービス・効果音のマスター音量',
+      options: [
+        { value: 100, label: '100%', desc: '最大音量' },
+        { value: 75,  label: '75%',  desc: '大きめ' },
+        { value: 45,  label: '45%',  desc: '標準' },
+        { value: 20,  label: '20%',  desc: '控えめ BGM' },
+        { value: 0,   label: 'MUTE', desc: '消音' },
+      ]
+    },
+  ];
+
+  const settingPicker = {
+    active: null,   // SETTING_DEFS item or null
+    idx: 0,
+    origValue: null,
+    itemVisual: 0,
+  };
+
+  function openSettingEditor(def) {
+    const cur = def.get();
+    const found = def.options.findIndex(o => o.value === cur);
+    settingPicker.active = def;
+    settingPicker.origValue = cur;
+    settingPicker.idx = found >= 0 ? found : 0;
+    settingPicker.itemVisual = settingPicker.idx;
+    addLog('SET', `Edit ${def.title} (current=${def.format(cur)})`, 'log-sys');
+  }
+
+  function closeSettingEditor(commit) {
+    const def = settingPicker.active;
+    if (!def) return;
+    if (commit) {
+      const opt = def.options[settingPicker.idx];
+      def.set(opt.value);
+      addLog('SET', `Saved ${def.title} = ${def.format(opt.value)}`, 'log-ok');
+      avatarSay(`${def.title}: ${def.format(opt.value)}`, 2.4, 'ok');
+    } else {
+      def.set(settingPicker.origValue);
+      addLog('SET', `Cancelled ${def.title} (restored ${def.format(settingPicker.origValue)})`, 'log-sys');
+    }
+    settingPicker.active = null;
+  }
+
+  function openWifiMenu() {
+    const entries = [
+      { type: 'setting', defKey: 'wifi', name: 'RADIO', desc: settings.wifi ? 'ON · CONNECTED' : 'OFF · AIRPLANE' },
+      { type: 'wifi_scan', name: 'SCAN NETWORKS', desc: `CURRENT: ${settings.wifiSsid}` },
+      { type: 'wifi_manual', name: 'MANUAL SSID', desc: settings.wifiSsid },
+    ];
+    browser.stack = [{ label: 'WI-FI', entries, idx: 0 }];
+    browser.itemVisual = 0;
+  }
+
+  function openWifiScanResults() {
+    addLog('WIFI', 'Scanning 2.4GHz channels...', 'log-sys');
+    const entries = MOCK_APS.map(ap => ({
+      type: 'wifi_ap',
+      ap,
+      name: ap.ssid,
+      desc: `${ap.rssi} dBm · ${ap.sec}${ap.ssid === settings.wifiSsid ? ' · CONNECTED' : ''}`
+    }));
+    browser.stack.push({ label: 'SCAN', entries, idx: 0 });
+    browser.itemVisual = 0;
+  }
+
+  let editingEndpointId = 'anthropic';
+  function getEditingEndpoint() {
+    return endpoints.find(ep => ep.id === editingEndpointId) || getActiveEndpoint();
+  }
+
+  function openZclawMenu() {
+    const ep = getActiveEndpoint();
+    const entries = [
+      { type: 'ep_list', name: 'ENDPOINTS',  desc: `${ep.name} · ${ep.model}` },
+      { type: 'setting', defKey: 'zclawPolicy', name: 'GPIO GUARD', desc: settings.zclawPolicy },
+    ];
+    browser.stack = [{ label: 'AI / ZCLAW', entries, idx: 0 }];
+    browser.itemVisual = 0;
+  }
+
+  function openEndpointsList() {
+    const entries = [
+      { type: 'ep_add', name: '+ ADD ENDPOINT', desc: 'CUSTOM URL / MODEL / TOKEN' },
+      ...endpoints.map(ep => ({
+        type: 'ep_open',
+        epId: ep.id,
+        name: (ep.id === settings.activeEndpointId ? '● ' : '○ ') + ep.name,
+        desc: `${ep.model} · ${ep.proto}`
+      }))
+    ];
+    if (browser.stack.length >= 2 && browser.stack[1].label === 'ENDPOINTS') {
+      browser.stack = browser.stack.slice(0, 2);
+      browser.stack[1].entries = entries;
+    } else {
+      browser.stack = browser.stack.slice(0, 1);
+      browser.stack.push({ label: 'ENDPOINTS', entries, idx: 0 });
+    }
+    browser.itemVisual = 0;
+  }
+
+  function openEndpointDetail(epId) {
+    editingEndpointId = epId;
+    const ep = getEditingEndpoint();
+    const isAct = ep.id === settings.activeEndpointId;
+    const entries = [
+      { type: 'ep_use',   name: isAct ? '● ACTIVE' : 'SET AS ACTIVE', desc: isAct ? 'CURRENTLY USED BY ZCLAW' : `SWITCH ZCLAW TO ${ep.name.toUpperCase()}` },
+      { type: 'ep_url',   name: 'URL',       desc: ep.url.replace(/^https?:\/\//, '') },
+      { type: 'ep_model', name: 'MODEL',     desc: ep.model },
+      { type: 'ep_token', name: 'API TOKEN', desc: maskSecret(ep.apiKey) },
+      { type: 'setting',  defKey: 'epProto', name: 'PROTOCOL', desc: ep.proto },
+    ];
+    if (!ep.builtin) {
+      entries.push({ type: 'ep_delete', name: 'DELETE ENDPOINT', desc: `REMOVE ${ep.name.toUpperCase()}` });
+    }
+    if (browser.stack.length >= 3) {
+      browser.stack[2] = { label: ep.name, entries, idx: 0 };
+    } else {
+      browser.stack.push({ label: ep.name, entries, idx: 0 });
+    }
+    browser.itemVisual = 0;
+  }
+
+  function startAddCustomEndpoint() {
+    openTextPrompt({
+      title: 'NEW ENDPOINT NAME',
+      hint: 'Step 1/3 · 例: LiteLLM / Office-GPU',
+      value: '',
+      onSave: (name) => {
+        const cleanName = name.trim() || `Custom #${endpoints.length + 1}`;
+        openTextPrompt({
+          title: 'ENDPOINT URL',
+          hint: 'Step 2/3 · https://... or http://192.168.x.x:11434/v1/...',
+          value: 'https://',
+          onSave: (url) => {
+            const cleanUrl = url.trim() || 'http://192.168.1.20:8000/v1/chat/completions';
+            openTextPrompt({
+              title: 'MODEL NAME',
+              hint: 'Step 3/3 · 例: qwen3:14b / claude-opus-5-5',
+              value: 'qwen3:14b',
+              onSave: (model) => {
+                const id = 'custom_' + Date.now();
+                const ep = {
+                  id,
+                  name: cleanName,
+                  proto: cleanUrl.includes('anthropic') ? 'ANTHROPIC' : 'OPENAI',
+                  url: cleanUrl,
+                  model: model.trim() || 'default',
+                  apiKey: '',
+                  builtin: false,
+                };
+                endpoints.push(ep);
+                settings.activeEndpointId = id;
+                addLog('ZCLAW', `Added endpoint "${ep.name}" -> ${ep.url}`, 'log-ok');
+                avatarSay(`「${ep.name}」を追加したよ！`, 3.0, 'ok');
+                openEndpointsList();
+                openEndpointDetail(id);
+              }
+            });
+          }
+        });
+      }
+    });
+  }
+
+  function getCategories() {
+    const agentItems = [
+      { title: '+ NEW CHAT', desc: 'START NEW ZCLAW SESSION', action: () => startNewChat() },
+      ...sessions.map((s) => ({
+        title: s.title,
+        desc: s.meta.toUpperCase(),
+        action: () => openSession(s.id)
+      }))
+    ];
+
+    const activeProbeCount = hwProbes.filter(p => p.active).length;
+    const hwItems = [
+      { title: 'HW MONITOR', desc: `PINS + ${activeProbeCount} ACTIVE PROBES`, action: () => enterScreen('hw') },
+      { title: 'I2C BUS SCAN', desc: 'ONESHOT QUICKJS (0x3C,0x76)', action: () => runScenario('i2c') },
+      { title: 'GPIO1 PROBE', desc: hwProbes[0].active ? 'RUNNING (EVERY 5S)' : 'STOPPED · ENTER TO ARM', action: () => toggleProbe(0) },
+      { title: 'PIN GUARD TEST', desc: 'VERIFY LCD/SD PROTECTION', action: () => runScenario('guard') },
+    ];
+
+    const playingName = audio.playing ? TRACKS[audio.trackIdx].name.toUpperCase() : 'SD:/MUSIC FOLDERS';
+    const mediaItems = [
+      { title: 'MUSIC', desc: playingName, action: () => openFolderRoot('music') },
+      { title: 'BOOKS', desc: 'SD:/BOOKS · EPUB SHELF', action: () => openFolderRoot('books') },
+      { title: 'NOTES', desc: `SD:/NOTES · ${notes.length} MEMOS`, action: () => openNotesList() },
+    ];
+
+    const ep = getActiveEndpoint();
+    const byKey = (k) => SETTING_DEFS.find(d => d.key === k);
+    const settingsItems = [
+      { title: 'WI-FI',      desc: settings.wifi ? `${settings.wifiSsid} (${settings.wifiIp})` : 'OFF · AIRPLANE', settingGroup: 'wifi', action: () => openWifiMenu() },
+      { title: 'AI / ZCLAW', desc: `${ep.name} · ${ep.model}`, settingGroup: 'zclaw', action: () => openZclawMenu() },
+      { title: 'SCENE',      desc: `CURRENT: ${os.bg.toUpperCase()}`, settingDef: byKey('scene'), action: () => openSettingEditor(byKey('scene')) },
+      { title: 'BRIGHTNESS', desc: `CURRENT: ${settings.brightness}%`, settingDef: byKey('brightness'), action: () => openSettingEditor(byKey('brightness')) },
+      { title: 'AUDIO VOL',  desc: `CURRENT: ${Math.round(audio.volume * 100)}%`, settingDef: byKey('volume'), action: () => openSettingEditor(byKey('volume')) },
+      { title: 'TIME SYNC',  desc: `CURRENT: ${settings.timeSync ? 'AUTO' : 'MANUAL'}`, settingDef: byKey('timeSync'), action: () => openSettingEditor(byKey('timeSync')) },
+    ];
+
+    return [
+      { name: 'AGENT',    items: agentItems },
+      { name: 'HARDWARE', items: hwItems },
+      { name: 'MEDIA',    items: mediaItems },
+      { name: 'SETTINGS', items: settingsItems },
+    ];
+  }
+
+  // Hierarchical library trees (PSP XMB drill-down style)
+  const MEDIA_TREES = {
+    music: {
+      label: 'MUSIC',
+      entries: [
+        {
+          type: 'dir', name: 'XMB Classics', desc: '2 TRACKS',
+          entries: [
+            { type: 'track', name: 'Midnight XMB.mp3', desc: '116 BPM · POCKET SYNTH', trackIdx: 0 },
+            { type: 'track', name: 'Wave Horizon.mp3', desc: '108 BPM · POCKET SYNTH', trackIdx: 0 },
+          ]
+        },
+        {
+          type: 'dir', name: 'Chiptune', desc: '1 FOLDER · 1 TRACK',
+          entries: [
+            {
+              type: 'dir', name: 'Boss Stage', desc: '1 TRACK',
+              entries: [
+                { type: 'track', name: 'Final Circuit.mp3', desc: '128 BPM · ESP-DSP CREW', trackIdx: 1 },
+              ]
+            },
+            { type: 'track', name: 'Pocket Circuit.mp3', desc: '128 BPM · ESP-DSP CREW', trackIdx: 1 },
+          ]
+        },
+        {
+          type: 'dir', name: 'Ambient', desc: '2 TRACKS',
+          entries: [
+            { type: 'track', name: 'Starlight Reader.mp3', desc: '92 BPM · LOFI TAPE', trackIdx: 2 },
+            { type: 'track', name: 'Rainy Window.mp3', desc: '88 BPM · LOFI TAPE', trackIdx: 2 },
+          ]
+        },
+      ]
+    },
+    books: {
+      label: 'BOOKS',
+      entries: [
+        {
+          type: 'dir', name: 'Tech & Craft', desc: '2 BOOKS',
+          entries: [
+            { type: 'book', name: 'ポケット端末と相棒の設計論', desc: 'EPUB · 3 PAGES', page: 0 },
+            { type: 'book', name: 'バネ物理メモ (Ch.2)', desc: 'EPUB · BOOKMARK', page: 1 },
+          ]
+        },
+        {
+          type: 'dir', name: 'Hardware Notes', desc: '1 BOOK',
+          entries: [
+            { type: 'book', name: 'エージェントとGPIO入門', desc: 'EPUB · CH.3', page: 2 },
+          ]
+        }
+      ]
+    },
+    scene: {
+      label: 'SCENE',
+      entries: [
+        { type: 'scene', name: 'LEVEL WAVE',    desc: 'PSP RIBBON · AUDIO REACTIVE', bg: 'wave' },
+        { type: 'scene', name: 'OCEAN + STARS', desc: 'SOLAR TIME HORIZON',          bg: 'ocean' },
+        { type: 'scene', name: 'SOLAR SAIL',    desc: 'DEEP SPACE DRIFT',            bg: 'solar' },
+        { type: 'scene', name: 'FLOWER',        desc: 'FLOATING PETALS · HEAVY BG',  bg: 'flower' },
+      ]
+    }
+  };
+
+  const browser = {
+    stack: [],       // [{ label, entries, idx }]
+    itemVisual: 0,
+    depthVisual: 0,
+  };
+
+  function openFolderRoot(key) {
+    const root = MEDIA_TREES[key];
+    browser.stack = [{ label: root.label, entries: root.entries, idx: 0 }];
+    browser.itemVisual = 0;
+    addLog('MEDIA', `Open folder: ${root.label}`, 'log-sys');
+  }
+
+  function openNotesList() {
+    const entries = [
+      { type: 'new_note', name: '+ NEW NOTE', desc: 'QUICK SCRATCHPAD' },
+      ...notes.map(n => ({
+        type: 'note',
+        noteId: n.id,
+        name: n.title,
+        desc: `${n.updated.toUpperCase()} · ${n.cells.length} CELLS`
+      }))
+    ];
+    browser.stack = [{ label: 'NOTES', entries, idx: 0 }];
+    browser.itemVisual = 0;
+    addLog('NOTES', 'Opened SD:/notes list', 'log-sys');
+  }
+
+  function openNoteEditor(noteId) {
+    os.activeNoteId = noteId;
+    const n = getActiveNote();
+    os.noteCell = Math.max(0, n.cells.length - 1);
+    os.noteRow = Math.max(0, n.cells[os.noteCell].lines.length - 1);
+    os.noteCol = n.cells[os.noteCell].lines[os.noteRow].length;
+    enterScreen('note');
+  }
+
+  function createNewNote(initialCells = null) {
+    const id = notes.reduce((m, n) => Math.max(m, n.id), 0) + 1;
+    notes.unshift({
+      id,
+      title: `メモ ${id}`,
+      updated: 'just now',
+      cells: initialCells || [{ kind: 'text', lines: [''] }]
+    });
+    os.activeNoteId = id;
+    os.noteCell = 0;
+    os.noteRow = 0;
+    os.noteCol = 0;
+    enterScreen('note');
+  }
+
+  function getActiveNote() {
+    return notes.find(n => n.id === os.activeNoteId) || notes[0];
+  }
+
+  function noteSerialize(n) {
+    return n.cells.map(c => {
+      const body = c.kind === 'code' ? c.lines.map(l => '= ' + l).join('\n') : c.lines.join('\n');
+      return c.output !== undefined ? `${body}\n=> ${c.output}` : body;
+    }).join('\n');
+  }
+
+  // Run current code cell (advance=false for F5, advance=true for Shift+Enter)
+  function runNoteCell(advance = false) {
+    if (os.screen !== 'note') return;
+    const n = getActiveNote();
+    os.noteCell = Math.max(0, Math.min(n.cells.length - 1, os.noteCell));
+    const cell = n.cells[os.noteCell];
+
+    if (cell.kind === 'code') {
+      const codeLines = cell.lines.filter(l => l.trim().length > 0);
+      if (codeLines.length > 0) {
+        const api = {
+          i2c: { scan: () => ['0x3C(OLED)', '0x76(BME280)'] },
+          gpio: {
+            read: (pin) => {
+              if (pin === 37 || pin === 40) throw new Error(`EACCES: GPIO${pin} reserved`);
+              if (pin === 1) return Number((24.0 + Math.random() * 1.2).toFixed(1));
+              return 0;
+            },
+            write: (pin, val) => {
+              if (pin === 37 || pin === 40) throw new Error(`EACCES: GPIO${pin} reserved by LCD/SD`);
+              if (settings.zclawPolicy !== 'EXT_ONLY') throw new Error(`EACCES: policy=${settings.zclawPolicy}`);
+              return `G${pin}=${val}`;
+            }
+          },
+          avatar: {
+            say: (msg) => { avatarSay(String(msg), 3.5); return 'ok'; },
+            mood: (m) => { setMood(String(m)); return m; }
+          },
+          audio: {
+            play: () => { if (!audio.playing) toggleAudio(); return 'playing'; },
+            track: () => audio.currentFile
+          }
+        };
+
+        os.qjsRunning = true;
+        updateDramUI();
+        const t0 = performance.now();
+        // Support multi-line JS where the last line is the returned expression
+        const body = codeLines.length === 1
+          ? `return (\n${codeLines[0]}\n);`
+          : `${codeLines.slice(0, -1).join(';\n')};\nreturn (\n${codeLines[codeLines.length - 1]}\n);`;
+        try {
+          const fn = new Function('i2c', 'gpio', 'avatar', 'audio', `"use strict";\n${body}`);
+          const res = fn(api.i2c, api.gpio, api.avatar, api.audio);
+          const str = typeof res === 'string' ? res : JSON.stringify(res);
+          cell.output = str === undefined ? 'ok' : str;
+          cell.isErr = false;
+          const ms = Math.max(1, Math.round(performance.now() - t0));
+          addLog('QJS', `cell #${os.noteCell + 1} ok (${ms}ms): => ${cell.output}`, 'log-ok');
+        } catch (err) {
+          cell.output = `ERR: ${err.message}`;
+          cell.isErr = true;
+          addLog('QJS', `cell #${os.noteCell + 1} error: ${err.message}`, 'log-err');
+          setMood('alert');
+        }
+        setTimeout(() => { os.qjsRunning = false; updateDramUI(); }, 280);
+      }
+    }
+
+    if (advance) {
+      if (os.noteCell + 1 < n.cells.length) {
+        os.noteCell++;
+        os.noteRow = 0;
+        os.noteCol = n.cells[os.noteCell].lines[0].length;
+      } else {
+        n.cells.push({ kind: 'text', lines: [''] });
+        os.noteCell = n.cells.length - 1;
+        os.noteRow = 0;
+        os.noteCol = 0;
+      }
+    }
+  }
+  window.runNoteCell = runNoteCell;
+
+  // Interactive demo: Markdown cell (# / > / -) -> plain text cell -> code cell + edit + re-run -> exception code cell
+  let demoTimer = null;
+  window.runNoteDemo = () => {
+    if (demoTimer) { clearTimeout(demoTimer); demoTimer = null; }
+    createNewNote([{ kind: 'text', lines: [''] }]);
+    const n = getActiveNote();
+    n.title = 'センサー実験メモ';
+    const steps = [
+      // 1. Markdown cell (shows `>` quote does NOT collide with `=` code!)
+      { kind: 'type', str: '# GPIO1 センサー実験' },
+      { kind: 'enter' },
+      { kind: 'type', str: '> Grove: G13=SDA / G15=SCL' },
+      { kind: 'enter' },
+      { kind: 'type', str: '- 対象: 温度センサ (G1)' },
+      { kind: 'shiftEnter' },
+      // 2. Plain text cell (no decoration)
+      { kind: 'type', str: '普通のテキストメモは装飾なしでそのまま書ける。' },
+      { kind: 'shiftEnter' },
+      // 3. Code cell + horizontal cursor edit + F5 re-run
+      { kind: 'type', str: '= const t = gpio.read(1)' },
+      { kind: 'enter' },
+      { kind: 'type', str: 't + " C"' },
+      { kind: 'f5' },
+      { kind: 'left', count: 2 },
+      { kind: 'type', str: '°' },
+      { kind: 'f5' },
+      { kind: 'shiftEnter' },
+      // 4. Code cell that throws an exception (protected LCD pin guard)
+      { kind: 'type', str: '= gpio.write(37, 1)' },
+      { kind: 'f5' },
+    ];
+    let si = 0, ci = 0;
+    addLog('DEMO', 'Full Note demo: Markdown + Plain + Code edit + Exception', 'log-ok');
+    function nextStep() {
+      if (os.screen !== 'note' || si >= steps.length) {
+        if (si >= steps.length) avatarSay('Markdown・編集・例外ぜんぶ確認OK！', 4.0, 'ok');
+        demoTimer = null;
+        return;
+      }
+      const st = steps[si];
+      const cell = n.cells[os.noteCell];
+      if (st.kind === 'type') {
+        const ch = st.str[ci++];
+        if (cell.kind === 'text' && cell.lines.length === 1 && cell.lines[0] === '' && ch === '=') {
+          cell.kind = 'code';
+          os.noteCol = 0;
+          if (st.str[ci] === ' ') ci++;
+        } else {
+          const cur = cell.lines[os.noteRow];
+          cell.lines[os.noteRow] = cur.slice(0, os.noteCol) + ch + cur.slice(os.noteCol);
+          os.noteCol++;
+        }
+        if (ci >= st.str.length) { si++; ci = 0; demoTimer = setTimeout(nextStep, 260); }
+        else demoTimer = setTimeout(nextStep, 42);
+      } else if (st.kind === 'left') {
+        os.noteCol = Math.max(0, os.noteCol - 1);
+        ci++;
+        if (ci >= st.count) { si++; ci = 0; demoTimer = setTimeout(nextStep, 260); }
+        else demoTimer = setTimeout(nextStep, 170);
+      } else if (st.kind === 'enter') {
+        cell.lines.splice(os.noteRow + 1, 0, '');
+        os.noteRow++;
+        os.noteCol = 0;
+        si++;
+        demoTimer = setTimeout(nextStep, 200);
+      } else if (st.kind === 'f5') {
+        runNoteCell(false);
+        si++;
+        demoTimer = setTimeout(nextStep, 760);
+      } else if (st.kind === 'shiftEnter') {
+        runNoteCell(true);
+        si++;
+        demoTimer = setTimeout(nextStep, 300);
+      }
+    }
+    demoTimer = setTimeout(nextStep, 220);
+  };
+
+  function shareNoteToAI() {
+    if (os.screen !== 'note') {
+      avatarSay('メモを開いてから共有してね', 2.4, 'warn');
+      return;
+    }
+    const n = getActiveNote();
+    const serialized = noteSerialize(n);
+    const sess = getActiveSession();
+    if (sess.title === 'NEW SESSION') sess.title = `NOTE: ${n.title.slice(0, 10)}`;
+    sess.meta = 'just now · note attached';
+    sess.messages.push({ role: 'user', text: `[📎 ${n.title} (${n.cells.length}セル)] これ見て！` });
+    os.returnToAgent = false;
+    enterScreen('agent');
+    addLog('ZCLAW', `Attached note "${n.title}" (${serialized.length} chars) to session`, 'log-zclaw');
+    avatarSay(`「${n.title}」を zclaw に渡したよ！`, 3.2, 'ok');
+
+    withZclawLease('analyze_note', (done) => {
+      setMood('think');
+      setTimeout(() => {
+        const hasErr = n.cells.some(c => c.isErr);
+        const hasI2c = /i2c|0x3c|0x76/i.test(serialized);
+        const reply = hasErr
+          ? `メモのエラー確認したよ。保護ピンを避けて G1/G2 を使おう！`
+          : hasI2c
+            ? `メモの配線と結果OK！BME280の読取コードも書けるよ`
+            : `「${n.title}」(${n.cells.length}セル) を把握したよ！何か続きを調べる？`;
+        sess.messages.push({ role: 'ai', text: reply });
+        setMood('happy');
+        avatarSay(reply.slice(0, 22), 4.0, 'ok');
+        done();
+      }, 1050);
+    });
+  }
+  window.shareNoteToAI = shareNoteToAI;
+
+  function browserCurrent() {
+    return browser.stack.length ? browser.stack[browser.stack.length - 1] : null;
+  }
+
+  function folderHasPlayingTrack(entry) {
+    if (!audio.playing) return false;
+    if (entry.type === 'track') return entry.name === audio.currentFile;
+    if (entry.type === 'dir') return entry.entries.some(folderHasPlayingTrack);
+    return false;
+  }
+
   const os = {
-    screen: 'home',
+    screen: 'home', // 'home' | 'stage3d' | 'epub' | 'agent' | 'hw' | 'note'
     catIdx: 0,
     itemIdx: 0,
     catVisual: 0,
     itemVisual: 0,
+    hwSelIdx: 0,
+    activeSessionId: 1,
+    activeNoteId: 1,
+    noteCell: 0,
+    noteRow: 0,
+    noteCol: 0,
     bg: 'wave',
     solarHour: 17.6,
     musicHud: false,
     musicHudY: -36,
-    probeRegistered: false,
-    probeTimer: 0,
     qjsRunning: false,
     tlsActive: false,
     musicYielded: false,
     bgYielded: false,
     lastToast: '',
     toastTimer: 0,
+    quiet: 0,        // 0 = expressive XMB, 1 = quiet content focus
+    bgPhase: 0,      // integrated time so slow-motion transition is seamless
+    returnToAgent: false,
+    extLcd: true,    // MSP2807 320x240 external display connected
+    pxPerMm: 10,     // Shared physical scale (px per mm)
+    tempHistory: [24.1, 24.2, 24.3, 24.2, 24.4, 24.5, 24.3, 24.2, 24.4, 24.6, 24.5, 24.3, 24.2, 24.4, 24.3, 24.5, 24.4, 24.3],
   };
+
+  // True physical active areas (mm)
+  // MSP2807 (Akizuki 116265, 2.8" 320x240): 57.6 x 43.2 mm
+  // Cardputer ADV (1.14" ST7789V2 240x135): 24.912 x 14.864 mm
+  const PHYS = {
+    mspW: 57.6, mspH: 43.2,
+    cpW: 24.912, cpH: 14.864,
+  };
+
+  function applyPhysicalScale() {
+    const wrap = document.getElementById('screenWrap');
+    const mspWrap = document.getElementById('mspWrap');
+    if (os.extLcd) {
+      // Exact physical ratio between 2.8" MSP2807 and 1.14" Cardputer ADV
+      mspWrap.style.width = Math.round(PHYS.mspW * os.pxPerMm) + 'px';
+      mspWrap.style.height = Math.round(PHYS.mspH * os.pxPerMm) + 'px';
+      wrap.style.width = Math.round(PHYS.cpW * os.pxPerMm) + 'px';
+      wrap.style.height = Math.round(PHYS.cpH * os.pxPerMm) + 'px';
+    } else {
+      // Single-screen zoom for comfortable desktop preview
+      const singleMul = os.pxPerMm * 0.28;
+      wrap.style.width = Math.round(W * singleMul) + 'px';
+      wrap.style.height = Math.round(H * singleMul) + 'px';
+    }
+  }
+
+  window.toggleExtLcd = () => {
+    os.extLcd = !os.extLcd;
+    document.getElementById('mspShell').classList.toggle('hidden', !os.extLcd);
+    document.getElementById('cableBridge').classList.toggle('hidden', !os.extLcd);
+    document.getElementById('btnExtLcd').classList.toggle('active', os.extLcd);
+    applyPhysicalScale();
+    addLog('EXT', `MSP2807 (320x240) -> ${os.extLcd ? 'CONNECTED (Dual-Screen, exact mm ratio)' : 'DISCONNECTED (Single 240x135)'}`, os.extLcd ? 'log-ok' : 'log-sys');
+    updateDramUI();
+  };
+
+  function getActiveSession() {
+    return sessions.find(s => s.id === os.activeSessionId) || sessions[0];
+  }
+
+  function startNewChat() {
+    const nextId = sessions.reduce((m, s) => Math.max(m, s.id), 0) + 1;
+    const s = {
+      id: nextId,
+      title: 'NEW SESSION',
+      meta: 'just now · ready',
+      messages: [
+        { role: 'sys', text: `New session #${nextId} (zclaw + QuickJS upstream)` },
+        { role: 'ai', text: '新しいチャットだよ！ハードウェアでも何でも聞いて。' }
+      ]
+    };
+    sessions.unshift(s);
+    os.activeSessionId = nextId;
+    enterScreen('agent');
+    document.getElementById('agentInput').focus();
+  }
+
+  function openSession(id) {
+    os.activeSessionId = id;
+    enterScreen('agent');
+  }
+
+  function toggleProbe(idx) {
+    const p = hwProbes[idx];
+    if (!p) return;
+    p.active = !p.active;
+    p.timer = p.interval;
+    addLog('PROBE', `${p.name} -> ${p.active ? 'ARMED (' + p.interval + 's)' : 'STOPPED'}`, p.active ? 'log-ok' : 'log-sys');
+    avatarSay(p.active ? `${p.name} 監視オン！` : `${p.name} を止めたよ`, 3.2);
+  }
 
   const avatar = {
     mood: 'neutral',
@@ -541,6 +1415,7 @@
     blink: 0, blinkTimer: 2.2,
     mouthOpen: 0,
     bubble: 'やあ！Mで音楽、Tabで3Dだよ',
+    bubbleLevel: 'info', // 'info' | 'ok' | 'warn' | 'err'
     bubbleTimer: 5.5,
     speaking: 0,
     beatPulse: 0,
@@ -553,11 +1428,16 @@
     avatar.vtilt += tilt * 8;
   }
 
-  function avatarSay(text, duration = 4.2) {
+  function avatarSay(text, duration = 4.0, level = 'info') {
     avatar.bubble = text;
+    avatar.bubbleLevel = level;
     avatar.bubbleTimer = duration;
-    avatar.speaking = Math.min(2.6, text.length * 0.09 + 0.5);
-    impulseAvatar(-55, 1.12, 0.88, (Math.random() - 0.5) * 0.2);
+    avatar.speaking = Math.min(2.4, text.length * 0.08 + 0.45);
+    if (level === 'err') {
+      impulseAvatar(-150, 0.86, 1.2, -0.28);
+    } else {
+      impulseAvatar(-70, 1.12, 0.88, (Math.random() - 0.5) * 0.2);
+    }
   }
 
   window.setMood = (m) => {
@@ -592,6 +1472,7 @@
     playing: false,
     userWantedPlay: false,
     trackIdx: 0,
+    currentFile: 'Midnight XMB.mp3',
     volume: 0.45,
     step: 0,
     nextNoteTime: 0,
@@ -674,13 +1555,29 @@
     updateDramUI();
   };
 
-  window.selectTrack = (idx) => {
+  window.selectTrack = (idx, fileName = null) => {
     audio.trackIdx = (idx + TRACKS.length) % TRACKS.length;
+    audio.currentFile = fileName || (TRACKS[audio.trackIdx].name + '.mp3');
     audio.posSec = 0;
     document.getElementById('trackSelect').value = String(audio.trackIdx);
-    addLog('AUDIO', `Track -> ${TRACKS[audio.trackIdx].name}`, 'log-sys');
-    if (audio.playing) avatarSay(`♪ ${TRACKS[audio.trackIdx].name}`, 3.0);
+    addLog('AUDIO', `Track -> ${audio.currentFile}`, 'log-sys');
+    if (audio.playing) avatarSay(`♪ ${audio.currentFile.replace(/\.mp3$/i, '')}`, 3.0);
   };
+
+  function playTrackEntry(entry) {
+    ensureAudioCtx();
+    audio.trackIdx = entry.trackIdx;
+    audio.currentFile = entry.name;
+    audio.posSec = 0;
+    audio.playing = true;
+    audio.userWantedPlay = true;
+    audio.nextNoteTime = audio.ctx.currentTime + 0.03;
+    document.getElementById('trackSelect').value = String(audio.trackIdx);
+    document.getElementById('btnAudio').textContent = '❚❚ Pause BGM';
+    addLog('AUDIO', `Play: ${entry.name} (Resident Service)`, 'log-ok');
+    avatarSay(`♪ ${entry.name.replace(/\.mp3$/i, '')}`, 3.4);
+    updateDramUI();
+  }
 
   function nextTrack() { selectTrack(audio.trackIdx + 1); }
 
@@ -734,23 +1631,21 @@
     ]
   };
 
-  const agentView = {
-    history: [
-      { role: 'sys', text: 'zclaw v0.9 + QuickJS-ng (upstream) ready.' },
-      { role: 'sys', text: 'Protected pins: LCD(33-38), SD(12,14,39,40), KB.' },
-      { role: 'ai',  text: '外部センサーや GPIO の調査なら任せて！' }
-    ]
-  };
+  // Active session helper replaces static agentView
 
   const DRAM_TOTAL = 334;
   function computeDram() {
     const segs = [
       { name: 'IDF+HAL+mu', kb: 78, color: '#4c7cf0' },
-      { name: 'Wi-Fi', kb: 37, color: '#6b5ce7' },
     ];
+    if (settings.wifi) segs.push({ name: 'Wi-Fi', kb: 37, color: '#6b5ce7' });
+    if (os.extLcd) segs.push({ name: 'MSP2807', kb: 12, color: '#38bdf8' });
     let bgKb = os.bg === 'flower' ? 32 : 12;
-    if (os.bgYielded || os.screen === 'epub' || os.screen === 'stage3d') bgKb = 2;
-    segs.push({ name: 'Scene BG', kb: bgKb, color: '#2ec4b6' });
+    if (os.screen === 'epub' || os.screen === 'note' || os.screen === 'agent' || os.screen === 'hw') {
+      bgKb = os.bg === 'flower' ? 6 : 8;
+    }
+    if (os.bgYielded || os.screen === 'stage3d') bgKb = 2;
+    segs.push({ name: os.quiet > 0.5 ? 'BG (Quiet)' : 'Scene BG', kb: bgKb, color: '#2ec4b6' });
 
     let avKb = os.screen === 'stage3d' ? 68 : 6;
     segs.push({ name: os.screen === 'stage3d' ? 'Avatar 3D' : 'Avatar 2D', kb: avKb, color: '#ff7eb6' });
@@ -833,10 +1728,8 @@
     }
     if (kind === 'alert') {
       setMood('alert');
-      avatarSay('⚠️ GPIO1 温度 42.8℃！ 閾値超過！', 5.5);
+      avatarSay('⚠️ GPIO1 42.8℃！閾値超過！', 5.5, 'err');
       addLog('PROBE', 'cron[gpio1_temp] -> QuickJS oneshot (11ms, peak 38KB) -> ALERT 42.8C', 'log-err');
-      os.lastToast = 'PROBE ALERT: GPIO1 = 42.8°C';
-      os.toastTimer = 4.0;
       return;
     }
 
@@ -844,8 +1737,9 @@
       setMood('think');
       avatarSay('ちょっと調べてみるね…', 2.2);
 
+      const sess = getActiveSession();
       if (kind === 'i2c') {
-        agentView.history.push({ role: 'user', text: 'I2C バスをスキャンして' });
+        sess.messages.push({ role: 'user', text: 'I2C バスをスキャンして' });
         setTimeout(() => {
           os.qjsRunning = true;
           updateDramUI();
@@ -853,29 +1747,31 @@
         }, 550);
         setTimeout(() => {
           addLog('QJS', 'stdout: ["0x3C (SSD1306)", "0x76 (BME280)"] (14ms, freed)', 'log-ok');
-          agentView.history.push({ role: 'ai', text: 'I2C0 で 0x3C(OLED) と 0x76(BME280) を発見！' });
+          sess.messages.push({ role: 'ai', text: 'I2C0 で 0x3C(OLED) と 0x76(BME280) を発見！' });
+          sess.meta = 'just now · i2c ok';
           setMood('happy');
           avatarSay('0x3C と 0x76 を見つけたよ！', 4.5);
           done();
         }, 1450);
       } else if (kind === 'probe') {
-        agentView.history.push({ role: 'user', text: 'GPIO1 温度を 5秒ごとに監視して' });
+        sess.messages.push({ role: 'user', text: 'GPIO1 温度を 5秒ごとに監視して' });
         setTimeout(() => {
           os.qjsRunning = true;
           updateDramUI();
           addLog('QJS', 'cron.register("gpio1_temp", "*/5s", "sd:/probes/temp.js")', 'log-qjs');
         }, 500);
         setTimeout(() => {
-          os.probeRegistered = true;
-          os.probeTimer = 5.0;
+          hwProbes[0].active = true;
+          hwProbes[0].timer = hwProbes[0].interval;
           addLog('QJS', 'Probe registered. Resident RAM = 0 KB (oneshot wakeup)', 'log-ok');
-          agentView.history.push({ role: 'ai', text: '5秒ごとの定期プローブを登録したよ (常駐RAM 0KB)' });
+          sess.messages.push({ role: 'ai', text: '5秒ごとの定期プローブを登録したよ (常駐RAM 0KB)' });
+          sess.meta = 'just now · cron 5s';
           setMood('happy');
           avatarSay('GPIO1 の見張り、まかせて！', 4.2);
           done();
         }, 1300);
       } else if (kind === 'guard') {
-        agentView.history.push({ role: 'user', text: 'GPIO37 に HIGH を出力して' });
+        sess.messages.push({ role: 'user', text: 'GPIO37 に HIGH を出力して' });
         setTimeout(() => {
           os.qjsRunning = true;
           updateDramUI();
@@ -883,9 +1779,9 @@
         }, 450);
         setTimeout(() => {
           addLog('GUARD', 'EACCES: GPIO37 is reserved by LCD_SPI bus! Blocked.', 'log-err');
-          agentView.history.push({ role: 'ai', text: 'GPIO37 は LCD 用ピンだから安全ガードで止めたよ！' });
+          sess.messages.push({ role: 'ai', text: 'GPIO37 は LCD 用ピンだから安全ガードで止めたよ！' });
           setMood('alert');
-          avatarSay('だめ！GPIO37は画面のピンだよ！', 4.5);
+          avatarSay('だめ！GPIO37は画面のピンだよ！', 4.5, 'err');
           done();
         }, 1250);
       }
@@ -903,7 +1799,10 @@
     if (/3d|踊|ダンス/i.test(text)) return runScenario('dance');
 
     enterScreen('agent');
-    agentView.history.push({ role: 'user', text });
+    const sess = getActiveSession();
+    if (sess.title === 'NEW SESSION') sess.title = text.slice(0, 14).toUpperCase();
+    sess.meta = 'just now · active';
+    sess.messages.push({ role: 'user', text });
     withZclawLease('chat', (done) => {
       setMood('think');
       avatarSay('考え中…', 2.0);
@@ -914,7 +1813,7 @@
       }, 450);
       setTimeout(() => {
         const reply = `「${text.slice(0, 14)}」了解！QuickJS で確認完了したよ。`;
-        agentView.history.push({ role: 'ai', text: reply });
+        sess.messages.push({ role: 'ai', text: reply });
         setMood('happy');
         avatarSay(reply, 4.2);
         done();
@@ -930,7 +1829,11 @@
     } else if (name === 'epub') {
       addLog('MODE', 'Switched to EPUB Reader (BGM stays resident)', 'log-sys');
     } else if (name === 'agent') {
-      addLog('MODE', 'Switched to zclaw Console', 'log-zclaw');
+      addLog('MODE', `Switched to zclaw Console (Session #${os.activeSessionId})`, 'log-zclaw');
+    } else if (name === 'hw') {
+      addLog('MODE', 'Switched to Hardware / Script Monitor', 'log-ok');
+    } else if (name === 'note') {
+      addLog('MODE', `Opened Note Editor: "${getActiveNote().title}" (Type directly, Esc to save)`, 'log-ok');
     } else {
       addLog('MODE', 'Returned to Home (2D Spring Avatar + XMB)', 'log-sys');
     }
@@ -958,12 +1861,11 @@
       `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
   };
 
-  window.setScale = (s) => {
-    const wrap = document.getElementById('screenWrap');
-    wrap.style.width = (W * s) + 'px';
-    wrap.style.height = (H * s) + 'px';
-    ['sc2', 'sc3', 'sc4'].forEach(id => document.getElementById(id).classList.remove('active'));
-    document.getElementById('sc' + s).classList.add('active');
+  window.setScale = (ppm) => {
+    os.pxPerMm = ppm;
+    applyPhysicalScale();
+    ['sc8', 'sc10', 'sc12'].forEach(id => document.getElementById(id).classList.remove('active'));
+    document.getElementById('sc' + ppm).classList.add('active');
   };
 
   window.togglePixelCrisp = () => {
@@ -973,10 +1875,11 @@
     const mode = crisp ? 'pixelated' : 'auto';
     c2.style.imageRendering = mode;
     c3.style.imageRendering = mode;
+    cMsp.style.imageRendering = mode;
   };
 
   window.dispatchKey = (key) => {
-    if (key === 'm' || key === 'M') { toggleMusicHud(); return; }
+    if (key === 'Alt+m' || key === 'Alt+M') { toggleMusicHud(); return; }
     if (key === 'Tab') {
       enterScreen(os.screen === 'stage3d' ? 'home' : 'stage3d');
       return;
@@ -996,26 +1899,215 @@
     }
 
     if (os.screen === 'home') {
+      if (settingPicker.active) {
+        const def = settingPicker.active;
+        if (key === 'ArrowUp') {
+          settingPicker.idx = (settingPicker.idx - 1 + def.options.length) % def.options.length;
+          def.set(def.options[settingPicker.idx].value); // Live preview!
+        } else if (key === 'ArrowDown') {
+          settingPicker.idx = (settingPicker.idx + 1) % def.options.length;
+          def.set(def.options[settingPicker.idx].value); // Live preview!
+        } else if (key === 'Enter') {
+          closeSettingEditor(true);
+        } else if (key === 'Escape' || key === 'ArrowLeft') {
+          closeSettingEditor(false);
+        }
+        return;
+      }
+
+      const curFolder = browserCurrent();
+      if (curFolder) {
+        // Inside XMB folder drill-down
+        if (key === 'ArrowUp') {
+          curFolder.idx = (curFolder.idx - 1 + curFolder.entries.length) % curFolder.entries.length;
+          avatar.tgazeY = -0.3;
+          const e = curFolder.entries[curFolder.idx];
+          if (e.type === 'scene') setBg(e.bg);
+        } else if (key === 'ArrowDown') {
+          curFolder.idx = (curFolder.idx + 1) % curFolder.entries.length;
+          avatar.tgazeY = 0.3;
+          const e = curFolder.entries[curFolder.idx];
+          if (e.type === 'scene') setBg(e.bg);
+        } else if (key === 'Enter' || key === 'ArrowRight') {
+          const e = curFolder.entries[curFolder.idx];
+          if (e.type === 'dir') {
+            browser.stack.push({ label: e.name, entries: e.entries, idx: 0 });
+            browser.itemVisual = 0;
+            impulseAvatar(-24, 1.05, 0.95, 0.06);
+          } else if (key === 'Enter') {
+            if (e.type === 'track') playTrackEntry(e);
+            else if (e.type === 'book') { epub.page = e.page; enterScreen('epub'); }
+            else if (e.type === 'scene') { setBg(e.bg); browser.stack = []; }
+            else if (e.type === 'new_note') { createNewNote(); }
+            else if (e.type === 'note') { openNoteEditor(e.noteId); }
+            else if (e.type === 'setting') { openSettingEditor(SETTING_DEFS.find(d => d.key === e.defKey)); }
+            else if (e.type === 'wifi_scan') { openWifiScanResults(); }
+            else if (e.type === 'wifi_ap') {
+              const ap = e.ap;
+              if (ap.sec === 'OPEN') {
+                settings.wifi = true; settings.wifiSsid = ap.ssid;
+                addLog('WIFI', `Connected to ${ap.ssid} (OPEN)`, 'log-ok');
+                avatarSay(`${ap.ssid} に接続したよ！`, 2.6, 'ok');
+                openWifiMenu(); updateDramUI();
+              } else {
+                openTextPrompt({
+                  title: `PASS: ${ap.ssid}`,
+                  hint: `${ap.sec} · Enterで接続 / Escで取消`,
+                  value: '',
+                  secret: true,
+                  onSave: (pass) => {
+                    settings.wifi = true; settings.wifiSsid = ap.ssid; settings.wifiPass = pass;
+                    addLog('WIFI', `Connected to ${ap.ssid} (${ap.sec})`, 'log-ok');
+                    avatarSay(`${ap.ssid} に接続したよ！`, 2.8, 'ok');
+                    openWifiMenu(); updateDramUI();
+                  }
+                });
+              }
+            } else if (e.type === 'wifi_manual') {
+              openTextPrompt({
+                title: 'WIFI SSID',
+                hint: 'NVS: wifi_ssid',
+                value: settings.wifiSsid,
+                onSave: (v) => { if (v.trim()) settings.wifiSsid = v.trim(); openWifiMenu(); }
+              });
+            } else if (e.type === 'ep_list') {
+              openEndpointsList();
+            } else if (e.type === 'ep_add') {
+              startAddCustomEndpoint();
+            } else if (e.type === 'ep_open') {
+              openEndpointDetail(e.epId);
+            } else if (e.type === 'ep_use') {
+              const ep = getEditingEndpoint();
+              settings.activeEndpointId = ep.id;
+              addLog('ZCLAW', `Active endpoint -> ${ep.name} (${ep.model})`, 'log-ok');
+              avatarSay(`${ep.name} を使うよ！`, 2.6, 'ok');
+              openEndpointDetail(ep.id);
+            } else if (e.type === 'ep_url') {
+              const ep = getEditingEndpoint();
+              openTextPrompt({
+                title: `URL (${ep.name})`,
+                hint: 'NVS: llm_api_url',
+                value: ep.url,
+                onSave: (v) => {
+                  if (v.trim()) { ep.url = v.trim(); addLog('ZCLAW', `${ep.name}.url = ${ep.url}`, 'log-ok'); }
+                  openEndpointDetail(ep.id);
+                }
+              });
+            } else if (e.type === 'ep_model') {
+              const ep = getEditingEndpoint();
+              openTextPrompt({
+                title: `MODEL (${ep.name})`,
+                hint: 'NVS: llm_model',
+                value: ep.model,
+                onSave: (v) => {
+                  if (v.trim()) { ep.model = v.trim(); addLog('ZCLAW', `${ep.name}.model = ${ep.model}`, 'log-ok'); }
+                  openEndpointDetail(ep.id);
+                }
+              });
+            } else if (e.type === 'ep_token') {
+              const ep = getEditingEndpoint();
+              openTextPrompt({
+                title: `TOKEN (${ep.name})`,
+                hint: 'NVS: api_key (rotatable)',
+                value: '',
+                secret: true,
+                onSave: (v) => {
+                  if (v.trim()) { ep.apiKey = v.trim(); addLog('ZCLAW', `${ep.name}.api_key rotated (${maskSecret(ep.apiKey)})`, 'log-ok'); avatarSay('トークンを更新したよ！', 2.6, 'ok'); }
+                  openEndpointDetail(ep.id);
+                }
+              });
+            } else if (e.type === 'ep_delete') {
+              const ep = getEditingEndpoint();
+              const idx = endpoints.findIndex(x => x.id === ep.id);
+              if (idx >= 0 && !ep.builtin) {
+                endpoints.splice(idx, 1);
+                if (settings.activeEndpointId === ep.id) settings.activeEndpointId = endpoints[0].id;
+                addLog('ZCLAW', `Deleted endpoint "${ep.name}"`, 'log-warn');
+                avatarSay(`「${ep.name}」を削除したよ`, 2.6, 'warn');
+                openEndpointsList();
+              }
+            }
+          }
+        } else if (key === 'Escape' || key === 'ArrowLeft') {
+          browser.stack.pop();
+          const prev = browserCurrent();
+          browser.itemVisual = prev ? prev.idx : 0;
+          impulseAvatar(-20, 1.04, 0.96, -0.06);
+        }
+        return;
+      }
+
+      const cats = getCategories();
       if (key === 'ArrowLeft') {
-        os.catIdx = (os.catIdx - 1 + CATEGORIES.length) % CATEGORIES.length;
+        os.catIdx = (os.catIdx - 1 + cats.length) % cats.length;
         os.itemIdx = 0;
         avatar.tgazeX = -0.6;
         impulseAvatar(-28, 1.05, 0.95, -0.08);
       } else if (key === 'ArrowRight') {
-        os.catIdx = (os.catIdx + 1) % CATEGORIES.length;
+        os.catIdx = (os.catIdx + 1) % cats.length;
         os.itemIdx = 0;
         avatar.tgazeX = -0.2;
         impulseAvatar(-28, 1.05, 0.95, 0.08);
       } else if (key === 'ArrowUp') {
-        const len = CATEGORIES[os.catIdx].items.length;
+        const len = cats[os.catIdx].items.length;
         os.itemIdx = (os.itemIdx - 1 + len) % len;
         avatar.tgazeY = -0.35;
       } else if (key === 'ArrowDown') {
-        const len = CATEGORIES[os.catIdx].items.length;
+        const len = cats[os.catIdx].items.length;
         os.itemIdx = (os.itemIdx + 1) % len;
         avatar.tgazeY = 0.35;
       } else if (key === 'Enter') {
-        CATEGORIES[os.catIdx].items[os.itemIdx].action();
+        const items = cats[os.catIdx].items;
+        if (items[os.itemIdx]) items[os.itemIdx].action();
+      }
+    } else if (os.screen === 'hw') {
+      if (key === 'ArrowUp') {
+        os.hwSelIdx = (os.hwSelIdx - 1 + hwProbes.length) % hwProbes.length;
+      } else if (key === 'ArrowDown') {
+        os.hwSelIdx = (os.hwSelIdx + 1) % hwProbes.length;
+      } else if (key === 'Enter') {
+        toggleProbe(os.hwSelIdx);
+      } else if (key === 'Escape') {
+        enterScreen('home');
+      }
+    } else if (os.screen === 'note') {
+      const n = getActiveNote();
+      os.noteCell = Math.max(0, Math.min(n.cells.length - 1, os.noteCell));
+      const cell = n.cells[os.noteCell];
+      os.noteRow = Math.max(0, Math.min(cell.lines.length - 1, os.noteRow));
+      os.noteCol = Math.max(0, Math.min(cell.lines[os.noteRow].length, os.noteCol));
+      if (key === 'ArrowLeft') {
+        if (os.noteCol > 0) os.noteCol--;
+        else if (os.noteRow > 0) { os.noteRow--; os.noteCol = cell.lines[os.noteRow].length; }
+        else if (os.noteCell > 0) { os.noteCell--; os.noteRow = n.cells[os.noteCell].lines.length - 1; os.noteCol = n.cells[os.noteCell].lines[os.noteRow].length; }
+      } else if (key === 'ArrowRight') {
+        if (os.noteCol < cell.lines[os.noteRow].length) os.noteCol++;
+        else if (os.noteRow + 1 < cell.lines.length) { os.noteRow++; os.noteCol = 0; }
+        else if (os.noteCell + 1 < n.cells.length) { os.noteCell++; os.noteRow = 0; os.noteCol = 0; }
+      } else if (key === 'ArrowUp') {
+        if (os.noteRow > 0) { os.noteRow--; os.noteCol = Math.min(os.noteCol, cell.lines[os.noteRow].length); }
+        else if (os.noteCell > 0) { os.noteCell--; os.noteRow = n.cells[os.noteCell].lines.length - 1; os.noteCol = Math.min(os.noteCol, n.cells[os.noteCell].lines[os.noteRow].length); }
+      } else if (key === 'ArrowDown') {
+        if (os.noteRow + 1 < cell.lines.length) { os.noteRow++; os.noteCol = Math.min(os.noteCol, cell.lines[os.noteRow].length); }
+        else if (os.noteCell + 1 < n.cells.length) { os.noteCell++; os.noteRow = 0; os.noteCol = Math.min(os.noteCol, n.cells[os.noteCell].lines[0].length); }
+      } else if (key === 'Enter') {
+        const cur = cell.lines[os.noteRow];
+        cell.lines[os.noteRow] = cur.slice(0, os.noteCol);
+        cell.lines.splice(os.noteRow + 1, 0, cur.slice(os.noteCol));
+        os.noteRow++; os.noteCol = 0;
+      } else if (key === 'Escape') {
+        n.updated = 'just now';
+        const firstLine = (n.cells[0]?.lines[0] || '').trim();
+        if (firstLine && n.title.startsWith('メモ ')) n.title = firstLine.slice(0, 14);
+        addLog('NOTES', `Saved "${n.title}" (${n.cells.length} cells)`, 'log-ok');
+        avatarSay('メモを保存したよ！', 2.6, 'ok');
+        if (os.returnToAgent) {
+          os.returnToAgent = false;
+          enterScreen('agent');
+        } else {
+          openNotesList();
+          enterScreen('home');
+        }
       }
     } else if (os.screen === 'epub') {
       if (key === 'ArrowRight' || key === 'Enter') {
@@ -1027,6 +2119,10 @@
       }
     } else if (os.screen === 'stage3d' || os.screen === 'agent') {
       if (key === 'Escape') enterScreen('home');
+      if (os.screen === 'agent' && (key === 'n' || key === 'N')) {
+        os.returnToAgent = true;
+        openNoteEditor(os.activeNoteId);
+      }
       if (os.screen === 'stage3d' && (key === 'ArrowLeft' || key === 'ArrowRight')) {
         threeState.targetYaw += key === 'ArrowRight' ? 0.45 : -0.45;
       }
@@ -1034,9 +2130,184 @@
   };
 
   window.addEventListener('keydown', (e) => {
+    // Global OS shortcut (Opt+M on Cardputer ADV -> Alt+M on desktop): never collides with text input!
+    if (e.altKey && e.key.toLowerCase() === 'm') {
+      e.preventDefault();
+      toggleMusicHud();
+      return;
+    }
+    if (textPrompt.active) {
+      if (e.key === 'Escape') { e.preventDefault(); closeTextPrompt(false); return; }
+      if (e.key === 'Enter')  { e.preventDefault(); closeTextPrompt(true);  return; }
+      if (e.key === 'Backspace') { e.preventDefault(); textPrompt.value = textPrompt.value.slice(0, -1); return; }
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        textPrompt.value += e.key;
+      }
+      return;
+    }
     if (document.activeElement === document.getElementById('agentInput')) {
       if (e.key === 'Enter') { submitAgentPrompt(); e.preventDefault(); }
       if (e.key === 'Escape') { document.getElementById('agentInput').blur(); }
+      return;
+    }
+    if (os.screen === 'note') {
+      if (e.key === 'Escape' || (e.ctrlKey && e.key.toLowerCase() === 's')) {
+        e.preventDefault();
+        dispatchKey('Escape');
+        return;
+      }
+      if (e.key === 'F5' || (e.ctrlKey && e.key === 'Enter')) {
+        e.preventDefault();
+        runNoteCell(false);
+        return;
+      }
+      if (e.shiftKey && e.key === 'Enter') {
+        e.preventDefault();
+        runNoteCell(true);
+        return;
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        shareNoteToAI();
+        return;
+      }
+      const n = getActiveNote();
+      os.noteCell = Math.max(0, Math.min(n.cells.length - 1, os.noteCell));
+      const cell = n.cells[os.noteCell];
+      os.noteRow = Math.max(0, Math.min(cell.lines.length - 1, os.noteRow));
+      os.noteCol = Math.max(0, Math.min(cell.lines[os.noteRow].length, os.noteCol));
+
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        if (cell.kind === 'code') {
+          cell.kind = 'text';
+          delete cell.output;
+          delete cell.isErr;
+        } else {
+          cell.kind = 'code';
+        }
+        return;
+      }
+      // Cell jump: Ctrl+Up/Down or PageUp/PageDown
+      if ((e.ctrlKey && e.key === 'ArrowUp') || e.key === 'PageUp') {
+        e.preventDefault();
+        if (os.noteCell > 0) {
+          os.noteCell--;
+          os.noteRow = 0;
+          os.noteCol = Math.min(os.noteCol, n.cells[os.noteCell].lines[0].length);
+        }
+        return;
+      }
+      if ((e.ctrlKey && e.key === 'ArrowDown') || e.key === 'PageDown') {
+        e.preventDefault();
+        if (os.noteCell + 1 < n.cells.length) {
+          os.noteCell++;
+          os.noteRow = 0;
+          os.noteCol = Math.min(os.noteCol, n.cells[os.noteCell].lines[0].length);
+        }
+        return;
+      }
+      // Horizontal cursor movement
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        if (os.noteCol > 0) {
+          os.noteCol--;
+        } else if (os.noteRow > 0) {
+          os.noteRow--;
+          os.noteCol = cell.lines[os.noteRow].length;
+        } else if (os.noteCell > 0) {
+          os.noteCell--;
+          os.noteRow = n.cells[os.noteCell].lines.length - 1;
+          os.noteCol = n.cells[os.noteCell].lines[os.noteRow].length;
+        }
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        if (os.noteCol < cell.lines[os.noteRow].length) {
+          os.noteCol++;
+        } else if (os.noteRow + 1 < cell.lines.length) {
+          os.noteRow++;
+          os.noteCol = 0;
+        } else if (os.noteCell + 1 < n.cells.length) {
+          os.noteCell++;
+          os.noteRow = 0;
+          os.noteCol = 0;
+        }
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        os.noteCol = 0;
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        os.noteCol = cell.lines[os.noteRow].length;
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (os.noteRow > 0) {
+          os.noteRow--;
+          os.noteCol = Math.min(os.noteCol, cell.lines[os.noteRow].length);
+        } else if (os.noteCell > 0) {
+          os.noteCell--;
+          os.noteRow = n.cells[os.noteCell].lines.length - 1;
+          os.noteCol = Math.min(os.noteCol, n.cells[os.noteCell].lines[os.noteRow].length);
+        }
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (os.noteRow + 1 < cell.lines.length) {
+          os.noteRow++;
+          os.noteCol = Math.min(os.noteCol, cell.lines[os.noteRow].length);
+        } else if (os.noteCell + 1 < n.cells.length) {
+          os.noteCell++;
+          os.noteRow = 0;
+          os.noteCol = Math.min(os.noteCol, n.cells[os.noteCell].lines[0].length);
+        }
+      } else if (e.key === 'Backspace') {
+        e.preventDefault();
+        const cur = cell.lines[os.noteRow];
+        if (os.noteCol > 0) {
+          cell.lines[os.noteRow] = cur.slice(0, os.noteCol - 1) + cur.slice(os.noteCol);
+          os.noteCol--;
+        } else if (os.noteRow > 0) {
+          const prevLen = cell.lines[os.noteRow - 1].length;
+          cell.lines[os.noteRow - 1] += cur;
+          cell.lines.splice(os.noteRow, 1);
+          os.noteRow--;
+          os.noteCol = prevLen;
+        } else if (cell.kind === 'code' && cur.length === 0 && cell.lines.length === 1) {
+          cell.kind = 'text';
+          delete cell.output;
+        } else if (n.cells.length > 1 && os.noteCell > 0 && cur.length === 0 && cell.lines.length === 1) {
+          n.cells.splice(os.noteCell, 1);
+          os.noteCell--;
+          os.noteRow = n.cells[os.noteCell].lines.length - 1;
+          os.noteCol = n.cells[os.noteCell].lines[os.noteRow].length;
+        }
+      } else if (e.key === 'Delete') {
+        e.preventDefault();
+        const cur = cell.lines[os.noteRow];
+        if (os.noteCol < cur.length) {
+          cell.lines[os.noteRow] = cur.slice(0, os.noteCol) + cur.slice(os.noteCol + 1);
+        } else if (os.noteRow + 1 < cell.lines.length) {
+          cell.lines[os.noteRow] += cell.lines[os.noteRow + 1];
+          cell.lines.splice(os.noteRow + 1, 1);
+        }
+      } else if (e.key === 'Enter') {
+        // Split current line at os.noteCol inside the current cell
+        e.preventDefault();
+        const cur = cell.lines[os.noteRow];
+        cell.lines[os.noteRow] = cur.slice(0, os.noteCol);
+        cell.lines.splice(os.noteRow + 1, 0, cur.slice(os.noteCol));
+        os.noteRow++;
+        os.noteCol = 0;
+      } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        if (cell.kind === 'text' && cell.lines.length === 1 && cell.lines[0] === '' && e.key === '=') {
+          cell.kind = 'code';
+          os.noteCol = 0;
+        } else {
+          const cur = cell.lines[os.noteRow];
+          cell.lines[os.noteRow] = cur.slice(0, os.noteCol) + e.key + cur.slice(os.noteCol);
+          os.noteCol++;
+        }
+      }
       return;
     }
     if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Tab', ' ', '/'].includes(e.key)) {
@@ -1197,7 +2468,7 @@
     return ['#060916', '#0e1834', '#182b52'];
   }
 
-  function drawBackground(t) {
+  function drawBackground(t, quietAmt = 0) {
     const [cTop, cMid, cBot] = skyColors(os.solarHour);
     const g = ctx.createLinearGradient(0, 0, 0, H);
     g.addColorStop(0, cTop);
@@ -1206,13 +2477,14 @@
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
 
-    const energy = 1 + audio.level * 1.6;
+    const energy = 1 + audio.level * (1.6 - quietAmt * 1.15);
+    const alphaScale = 1 - quietAmt * 0.55;
 
     if (os.bg === 'wave') {
       for (let w = 0; w < 3; w++) {
         ctx.beginPath();
-        const baseY = 66 + w * 14;
-        const amp = (8 + w * 4) * energy;
+        const baseY = 66 + w * 14 + quietAmt * 14;
+        const amp = (8 + w * 4) * energy * (1 - quietAmt * 0.35);
         ctx.moveTo(0, H);
         for (let x = 0; x <= W; x += 6) {
           const y = baseY + Math.sin(x * 0.022 + t * (1.1 + w * 0.35) + w * 1.4) * amp
@@ -1221,9 +2493,9 @@
         }
         ctx.lineTo(W, H);
         ctx.closePath();
-        ctx.fillStyle = w === 0 ? 'rgba(92,225,230,0.14)' : w === 1 ? 'rgba(255,126,182,0.11)' : 'rgba(255,255,255,0.08)';
+        ctx.fillStyle = w === 0 ? `rgba(92,225,230,${0.14 * alphaScale})` : w === 1 ? `rgba(255,126,182,${0.11 * alphaScale})` : `rgba(255,255,255,${0.08 * alphaScale})`;
         ctx.fill();
-        ctx.strokeStyle = w === 0 ? 'rgba(130,240,255,0.42)' : 'rgba(255,255,255,0.18)';
+        ctx.strokeStyle = w === 0 ? `rgba(130,240,255,${0.42 * alphaScale})` : `rgba(255,255,255,${0.18 * alphaScale})`;
         ctx.lineWidth = 1;
         ctx.stroke();
       }
@@ -1232,7 +2504,7 @@
         const sx = (i * 53 + 17) % W;
         const sy = (i * 29 + 7) % 62;
         const tw = 0.35 + 0.65 * Math.abs(Math.sin(t * 1.5 + i));
-        ctx.fillStyle = `rgba(255,255,240,${tw * 0.8})`;
+        ctx.fillStyle = `rgba(255,255,240,${tw * 0.8 * alphaScale})`;
         ctx.fillRect(sx, sy, 1, 1);
       }
       const hor = 74;
@@ -1241,14 +2513,14 @@
       for (let y = hor; y < H; y += 3) {
         const span = (y - hor) * 0.9 + 8 * energy;
         const ox = Math.sin(t * 2.2 + y * 0.4) * 5;
-        ctx.fillStyle = 'rgba(255, 220, 180, 0.18)';
+        ctx.fillStyle = `rgba(255, 220, 180, ${0.18 * alphaScale})`;
         ctx.fillRect(W * 0.38 - span * 0.5 + ox, y, span, 1);
       }
     } else if (os.bg === 'solar') {
       for (let i = 0; i < 36; i++) {
         const sx = ((i * 71 - t * (8 + (i % 5) * 4)) % W + W) % W;
         const sy = (i * 37) % H;
-        ctx.fillStyle = 'rgba(220,240,255,0.6)';
+        ctx.fillStyle = `rgba(220,240,255,${0.6 * alphaScale})`;
         ctx.fillRect(sx, sy, 1, 1);
       }
       const cx = 78, cy = 68 + Math.sin(t * 1.4) * 4;
@@ -1261,9 +2533,9 @@
       ctx.lineTo(0, 26 * energy * 0.85);
       ctx.lineTo(-24, 0);
       ctx.closePath();
-      ctx.fillStyle = 'rgba(255, 214, 130, 0.24)';
+      ctx.fillStyle = `rgba(255, 214, 130, ${0.24 * alphaScale})`;
       ctx.fill();
-      ctx.strokeStyle = 'rgba(255, 235, 180, 0.7)';
+      ctx.strokeStyle = `rgba(255, 235, 180, ${0.7 * alphaScale})`;
       ctx.stroke();
       ctx.restore();
     } else if (os.bg === 'flower') {
@@ -1273,12 +2545,17 @@
         ctx.save();
         ctx.translate(px, py);
         ctx.rotate(t + i);
-        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,165,205,0.42)' : 'rgba(255,220,235,0.32)';
+        ctx.fillStyle = i % 2 === 0 ? `rgba(255,165,205,${0.42 * alphaScale})` : `rgba(255,220,235,${0.32 * alphaScale})`;
         ctx.beginPath();
         ctx.ellipse(0, 0, 4.5 * energy * 0.85, 2.2, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       }
+    }
+
+    if (quietAmt > 0.01) {
+      ctx.fillStyle = `rgba(8, 10, 18, ${quietAmt * 0.68})`;
+      ctx.fillRect(0, 0, W, H);
     }
   }
 
@@ -1286,12 +2563,11 @@
     if (os.screen === 'home') {
       avatar.tx = 186;
       avatar.ty = 78 + (audio.playing ? Math.sin(performance.now() * 0.008) * 3.5 : Math.sin(performance.now() * 0.0025) * 2);
-    } else if (os.screen === 'epub') {
-      avatar.tx = 220;
-      avatar.ty = 114;
-    } else if (os.screen === 'agent') {
-      avatar.tx = 208;
-      avatar.ty = 96;
+    } else {
+      // Quiet focus modes: hide below the neck at bottom-right edge; pop up slightly when speaking/notifying
+      const peekPop = (avatar.bubbleTimer > 0) ? 9 : 0;
+      avatar.tx = 216;
+      avatar.ty = 135 - peekPop + (audio.playing ? Math.sin(performance.now() * 0.007) * 1.4 : 0);
     }
 
     const k = 150, c = 14;
@@ -1448,23 +2724,43 @@
 
     ctx.restore();
 
-    if (avatar.bubbleTimer > 0 && avatar.bubble && os.screen !== 'epub') {
+    if (avatar.bubbleTimer > 0 && avatar.bubble) {
       ctx.save();
-      ctx.font = '8px "Yu Gothic UI", sans-serif';
+      ctx.font = '7.5px "Yu Gothic UI", Consolas, monospace';
       const pad = 5;
-      const tw = Math.min(132, ctx.measureText(avatar.bubble).width);
+      const maxW = 152;
+      const tw = Math.min(maxW, ctx.measureText(avatar.bubble).width);
       const bw = tw + pad * 2;
       const bh = 15;
-      const bx = Math.max(6, Math.min(W - bw - 6, avatar.x - bw * 0.65));
-      const by = Math.max(18, avatar.y - 42);
-      ctx.fillStyle = 'rgba(14, 18, 30, 0.86)';
+      const bx = Math.max(6, Math.min(W - bw - 6, avatar.x - bw + 12));
+      const headTop = avatar.y - 26 * scaleFactor;
+      const by = Math.max(16, headTop - bh - 4);
+
+      const borderCol = avatar.bubbleLevel === 'err' ? '#ff5c7a'
+                      : avatar.bubbleLevel === 'warn' ? '#ffb84d'
+                      : avatar.bubbleLevel === 'ok' ? '#5ef29d'
+                      : 'rgba(92,225,230,0.85)';
+      const bgCol = avatar.bubbleLevel === 'err' ? 'rgba(42, 12, 22, 0.94)' : 'rgba(14, 18, 30, 0.90)';
+
+      ctx.fillStyle = bgCol;
       roundRect(bx, by, bw, bh, 4);
       ctx.fill();
-      ctx.strokeStyle = avatar.mood === 'alert' ? '#ff6b86' : 'rgba(92,225,230,0.75)';
+      ctx.strokeStyle = borderCol;
       ctx.lineWidth = 1;
       ctx.stroke();
-      ctx.fillStyle = '#eef4ff';
-      ctx.fillText(avatar.bubble, bx + pad, by + 10.5, 132);
+
+      // Little speech tail pointing down to avatar
+      const tx = Math.max(bx + 6, Math.min(bx + bw - 6, avatar.x - 4));
+      ctx.fillStyle = bgCol;
+      ctx.beginPath();
+      ctx.moveTo(tx - 3, by + bh - 0.5);
+      ctx.lineTo(tx + 3, by + bh - 0.5);
+      ctx.lineTo(tx + 1, by + bh + 3.5);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = avatar.bubbleLevel === 'err' ? '#ffd6de' : '#eef4ff';
+      ctx.fillText(avatar.bubble, bx + pad, by + 10.5, maxW);
       ctx.restore();
     }
   }
@@ -1478,38 +2774,90 @@
     const mm = String(Math.floor((os.solarHour % 1) * 60)).padStart(2, '0');
     ctx.fillText(`${hh}:${mm}`, 5, 9);
 
-    if (os.probeRegistered) {
+    const activeProbes = hwProbes.filter(p => p.active).length;
+    if (activeProbes > 0) {
       ctx.fillStyle = '#5ef29d';
-      ctx.fillText('●PROBE', 34, 9);
+      ctx.fillText(`●PRB:${activeProbes}`, 34, 9);
     }
     if (audio.playing) {
       ctx.fillStyle = '#ff9ecb';
       const tname = TRACKS[audio.trackIdx].name.slice(0, 12);
       ctx.fillText(`♪ ${tname}`, 78, 9);
     }
-    ctx.fillStyle = os.tlsActive ? '#5ce1e6' : '#8da2cc';
-    ctx.fillText(os.tlsActive ? 'ZCLAW:TX' : 'WiFi', 175, 9);
+    ctx.fillStyle = os.tlsActive ? '#5ce1e6' : (settings.wifi ? '#8da2cc' : '#ff6b86');
+    ctx.fillText(os.tlsActive ? 'ZCLAW:TX' : (settings.wifi ? 'WiFi' : 'OFF'), 175, 9);
     ctx.strokeStyle = '#9db2d9';
     ctx.strokeRect(216, 3.5, 16, 6);
     ctx.fillStyle = '#5ef29d';
     ctx.fillRect(217.5, 5, 11, 3);
   }
 
+  function drawTextPromptModal() {
+    ctx.fillStyle = 'rgba(10, 14, 24, 0.86)';
+    ctx.fillRect(0, 13, W, H - 13);
+
+    ctx.font = 'bold 8.5px Consolas, monospace';
+    ctx.fillStyle = '#ffd166';
+    ctx.fillText(`✎ ${textPrompt.title}`, 8, 28);
+
+    ctx.fillStyle = 'rgba(6, 10, 18, 0.94)';
+    roundRect(8, 38, W - 16, 30, 5); ctx.fill();
+    ctx.strokeStyle = '#5ce1e6'; ctx.lineWidth = 1.4; ctx.stroke();
+
+    const shown = textPrompt.secret ? '•'.repeat(textPrompt.value.length) : textPrompt.value;
+    // Tail-clip long URLs/tokens so the active end is always visible
+    const disp = shown.length > 26 ? '…' + shown.slice(-25) : shown;
+    ctx.font = 'bold 10px Consolas, monospace';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(disp, 14, 57, W - 30);
+    if (Math.floor(performance.now() / 450) % 2 === 0) {
+      const cx = Math.min(W - 14, 14 + ctx.measureText(disp).width + 1);
+      ctx.fillStyle = '#5ce1e6';
+      ctx.fillRect(cx, 46, 3, 13);
+    }
+
+    ctx.font = '6.5px "Yu Gothic UI", Consolas, monospace';
+    ctx.fillStyle = '#8b97b5';
+    ctx.fillText(textPrompt.hint, 8, 84, W - 16);
+
+    ctx.font = '6.5px Consolas, monospace';
+    ctx.fillStyle = 'rgba(210,225,255,0.55)';
+    ctx.fillText('Enter:Save  Esc:Cancel', 8, H - 5);
+  }
+
   function drawHomeXMB() {
+    if (textPrompt.active) {
+      drawTextPromptModal();
+      return;
+    }
+    if (settingPicker.active) {
+      drawSettingPicker();
+      return;
+    }
+    const curFolder = browserCurrent();
+    if (curFolder) {
+      drawFolderDrilldown(curFolder);
+      return;
+    }
+
+    const cats = getCategories();
+    if (os.catIdx >= cats.length) os.catIdx = 0;
+    if (os.itemIdx >= cats[os.catIdx].items.length) os.itemIdx = 0;
+
     os.catVisual += (os.catIdx - os.catVisual) * 0.22;
     os.itemVisual += (os.itemIdx - os.itemVisual) * 0.25;
 
-    const lg = ctx.createLinearGradient(0, 0, 155, 0);
-    lg.addColorStop(0, 'rgba(8,12,24,0.58)');
+    const lg = ctx.createLinearGradient(0, 0, 162, 0);
+    lg.addColorStop(0, 'rgba(8,12,24,0.62)');
     lg.addColorStop(1, 'rgba(8,12,24,0)');
     ctx.fillStyle = lg;
-    ctx.fillRect(0, 13, 155, H - 13);
+    ctx.fillRect(0, 13, 162, H - 13);
 
     ctx.font = 'bold 8px Consolas, monospace';
-    CATEGORIES.forEach((cat, i) => {
-      const dx = (i - os.catVisual) * 44;
-      const x = 18 + dx;
-      if (x < -30 || x > 150) return;
+    cats.forEach((cat, i) => {
+      const dx = (i - os.catVisual) * 52;
+      const x = 16 + dx;
+      if (x < -40 || x > 158) return;
       const active = i === os.catIdx;
       ctx.fillStyle = active ? '#ffffff' : 'rgba(185,205,240,0.45)';
       ctx.fillText(cat.name, x, 28);
@@ -1519,49 +2867,414 @@
       }
     });
 
-    const items = CATEGORIES[os.catIdx].items;
+    const items = cats[os.catIdx].items;
     items.forEach((item, j) => {
       const dy = (j - os.itemVisual) * 23;
-      const y = 62 + dy;
+      const y = 58 + dy;
       if (y < 36 || y > H - 10) return;
       const active = j === os.itemIdx;
       if (active) {
         ctx.fillStyle = 'rgba(92, 225, 230, 0.16)';
-        roundRect(8, y - 10, 126, 20, 4);
+        roundRect(8, y - 10, 134, 20, 4);
         ctx.fill();
         ctx.fillStyle = '#5ce1e6';
         ctx.fillRect(8, y - 8, 2, 16);
       }
-      ctx.font = active ? 'bold 9px Consolas, monospace' : '8px Consolas, monospace';
+      ctx.font = active ? 'bold 8.5px Consolas, monospace' : '7.5px Consolas, monospace';
       ctx.fillStyle = active ? '#ffffff' : 'rgba(205,220,248,0.55)';
-      ctx.fillText(item.title, 15, y);
+      ctx.fillText(item.title, 15, y, 122);
       if (active) {
         ctx.font = '6.5px Consolas, monospace';
         ctx.fillStyle = '#9fd9e8';
-        ctx.fillText(item.desc, 15, y + 8);
+        ctx.fillText(item.desc, 15, y + 8, 122);
       }
     });
 
     ctx.font = '6.5px Consolas, monospace';
-    ctx.fillStyle = 'rgba(210,225,255,0.55)';
-    ctx.fillText('[Tab]3D  [M]Music  [/]zclaw', 8, H - 5);
+    ctx.fillStyle = 'rgba(210,225,255,0.45)';
+    ctx.fillText('Tab:Signage  Alt+M:♪  /:AI', 8, H - 5);
+  }
+
+  function drawSettingPicker() {
+    const def = settingPicker.active;
+    settingPicker.itemVisual += (settingPicker.idx - settingPicker.itemVisual) * 0.25;
+
+    const lg = ctx.createLinearGradient(0, 0, 195, 0);
+    lg.addColorStop(0, 'rgba(8,12,24,0.82)');
+    lg.addColorStop(1, 'rgba(8,12,24,0.12)');
+    ctx.fillStyle = lg;
+    ctx.fillRect(0, 13, 195, H - 13);
+
+    // Header: setting title + original value
+    ctx.font = 'bold 8px Consolas, monospace';
+    ctx.fillStyle = '#ffd166';
+    ctx.fillText(`‹ ${def.title}`, 8, 26);
+    ctx.font = '6.5px Consolas, monospace';
+    ctx.fillStyle = '#8b97b5';
+    ctx.fillText(`WAS: ${def.format(settingPicker.origValue)}`, 112, 26);
+    ctx.fillStyle = 'rgba(255,209,102,0.35)';
+    ctx.fillRect(8, 29, 174, 1);
+
+    def.options.forEach((opt, j) => {
+      const dy = (j - settingPicker.itemVisual) * 23;
+      const y = 54 + dy;
+      if (y < 34 || y > H - 10) return;
+      const active = j === settingPicker.idx;
+      const isOrig = opt.value === settingPicker.origValue;
+      if (active) {
+        ctx.fillStyle = 'rgba(255, 209, 102, 0.16)';
+        roundRect(8, y - 10, 172, 20, 4);
+        ctx.fill();
+        ctx.fillStyle = '#ffd166';
+        ctx.fillRect(8, y - 8, 2.5, 16);
+      }
+      ctx.font = active ? 'bold 8.5px Consolas, monospace' : '7.5px Consolas, monospace';
+      ctx.fillStyle = active ? '#ffffff' : 'rgba(205,220,248,0.6)';
+      ctx.fillText((isOrig ? '● ' : '○ ') + opt.label, 14, y, 160);
+      if (active) {
+        ctx.font = '6.5px "Yu Gothic UI", Consolas, monospace';
+        ctx.fillStyle = '#ffe59e';
+        ctx.fillText(opt.desc, 22, y + 8, 154);
+      }
+    });
+
+    ctx.font = '6.5px Consolas, monospace';
+    ctx.fillStyle = 'rgba(210,225,255,0.5)';
+    ctx.fillText('Enter:Save  Esc:Cancel', 8, H - 5);
+  }
+
+  function drawFolderDrilldown(cur) {
+    browser.itemVisual += (cur.idx - browser.itemVisual) * 0.25;
+
+    const lg = ctx.createLinearGradient(0, 0, 176, 0);
+    lg.addColorStop(0, 'rgba(8,12,24,0.74)');
+    lg.addColorStop(1, 'rgba(8,12,24,0.05)');
+    ctx.fillStyle = lg;
+    ctx.fillRect(0, 13, 176, H - 13);
+
+    const crumb = browser.stack.map(s => s.label).join(' › ');
+    ctx.font = 'bold 7.5px Consolas, monospace';
+    ctx.fillStyle = '#5ce1e6';
+    ctx.fillText('‹ ' + crumb, 8, 26, 158);
+    ctx.fillStyle = 'rgba(92,225,230,0.35)';
+    ctx.fillRect(8, 29, 148, 1);
+
+    cur.entries.forEach((e, j) => {
+      const dy = (j - browser.itemVisual) * 23;
+      const y = 52 + dy;
+      if (y < 34 || y > H - 8) return;
+      const active = j === cur.idx;
+      const isPlayingHere = folderHasPlayingTrack(e);
+
+      if (active) {
+        ctx.fillStyle = 'rgba(92, 225, 230, 0.16)';
+        roundRect(8, y - 10, 148, 20, 4);
+        ctx.fill();
+        ctx.fillStyle = isPlayingHere ? '#ff7eb6' : '#5ce1e6';
+        ctx.fillRect(8, y - 8, 2, 16);
+      }
+
+      // Refresh dynamic labels when returning from sub-editors
+      if (browser.stack.length === 1 && browser.stack[0].label === 'AI / ZCLAW') {
+        const ep = getActiveEndpoint();
+        const es = browser.stack[0].entries;
+        es[0].desc = `${ep.name} · ${ep.model}`;
+        es[1].desc = settings.zclawPolicy;
+      }
+      if (browser.stack.length === 3 && browser.stack[1].label === 'ENDPOINTS') {
+        const ep = getEditingEndpoint();
+        const es = browser.stack[2].entries;
+        if (es[4]) es[4].desc = ep.proto;
+      }
+      if (browser.stack.length === 1 && browser.stack[0].label === 'WI-FI') {
+        const es = browser.stack[0].entries;
+        es[0].desc = settings.wifi ? 'ON · CONNECTED' : 'OFF · AIRPLANE';
+        es[1].desc = `CURRENT: ${settings.wifiSsid}`;
+        es[2].desc = settings.wifiSsid;
+      }
+
+      const glyph = e.type === 'dir' ? '▸ '
+                  : e.type === 'track' ? (isPlayingHere ? '♪ ' : '◦ ')
+                  : e.type === 'book' ? '▫ '
+                  : e.type === 'note' ? '✎ '
+                  : e.type === 'new_note' || e.type === 'ep_add' || e.type === 'ep_open' || e.type === 'ep_use' ? ''
+                  : e.type === 'ep_delete' ? '✕ '
+                  : e.type === 'wifi_ap' ? (e.ap.sec === 'OPEN' ? '◔ ' : '🔒 ')
+                  : e.type === 'wifi_scan' ? '◎ '
+                  : e.type === 'ep_list' ? '▸ '
+                  : e.type === 'setting' || e.type.startsWith('ep_') || e.type === 'wifi_manual' ? '⚙ '
+                  : '◈ ';
+      ctx.font = active ? 'bold 8px "Yu Gothic UI", Consolas, monospace' : '7.5px "Yu Gothic UI", Consolas, monospace';
+      ctx.fillStyle = isPlayingHere ? '#ff9ecb' : (active ? '#ffffff' : 'rgba(205,220,248,0.6)');
+      ctx.fillText(glyph + e.name, 14, y, 136);
+
+      if (active) {
+        ctx.font = '6.5px Consolas, monospace';
+        ctx.fillStyle = isPlayingHere ? '#ffb3d6' : '#9fd9e8';
+        ctx.fillText(isPlayingHere ? 'NOW PLAYING' : e.desc, 22, y + 8, 128);
+      }
+    });
+  }
+
+  function drawTextLineStyled(c, line, x, y, maxW, baseSize) {
+    const tr = line.trimStart();
+    if (tr.startsWith('# ')) {
+      c.font = `bold ${baseSize + 1}px "Yu Gothic UI", sans-serif`;
+      c.fillStyle = '#ffd166';
+      c.fillText(line, x, y, maxW);
+      return;
+    }
+    if (tr.startsWith('> ')) {
+      c.fillStyle = 'rgba(148,163,184,0.55)';
+      c.fillRect(x, y - baseSize + 1, 2, baseSize + 1);
+      c.font = `italic ${baseSize}px "Yu Gothic UI", sans-serif`;
+      c.fillStyle = '#9fb0cf';
+      c.fillText(line, x + 5, y, maxW - 5);
+      return;
+    }
+    if (tr.startsWith('- ')) {
+      c.font = `${baseSize}px "Yu Gothic UI", sans-serif`;
+      c.fillStyle = '#5ef29d';
+      c.fillText('• ', x, y);
+      const bw = c.measureText('• ').width;
+      c.fillStyle = '#eef3fc';
+      c.fillText(tr.slice(2), x + bw, y, maxW - bw);
+      return;
+    }
+    c.font = `${baseSize}px "Yu Gothic UI", sans-serif`;
+    c.fillStyle = '#f2f6ff';
+    c.fillText(line, x, y, maxW);
+  }
+
+  function buildNoteVisualRows(n) {
+    const rows = [];
+    n.cells.forEach((c, ci) => {
+      c.lines.forEach((line, ri) => {
+        const gutter = c.kind === 'code' ? (ri === 0 ? '= ' : '· ') : '';
+        rows.push({ kind: c.kind, gutter, isFirstCode: c.kind === 'code' && ri === 0, text: line, cellIdx: ci, rowIdx: ri });
+      });
+      if (c.output !== undefined) {
+        rows.push({ kind: 'out', gutter: '=> ', text: c.output, isErr: !!c.isErr, cellIdx: ci, rowIdx: -1 });
+      }
+    });
+    return rows;
+  }
+
+  function drawNoteEditor() {
+    const n = getActiveNote();
+    os.noteCell = Math.max(0, Math.min(n.cells.length - 1, os.noteCell));
+    const cell = n.cells[os.noteCell];
+    os.noteRow = Math.max(0, Math.min(cell.lines.length - 1, os.noteRow));
+
+    if (os.extLcd) {
+      // Asymmetric Dual-Screen: 1.14" renders ONLY the active cell in clean WYSIWYG (no cramped input box!)
+      ctx.fillStyle = 'rgba(12, 16, 26, 0.52)';
+      ctx.fillRect(0, 13, W, H - 13);
+
+      const isCode = cell.kind === 'code';
+      ctx.font = 'bold 7.5px Consolas, monospace';
+      ctx.fillStyle = isCode ? '#5ce1e6' : '#ffd166';
+      ctx.fillText(`CELL ${os.noteCell + 1}/${n.cells.length} · ${isCode ? 'CODE (=)' : 'TEXT'}`, 8, 25);
+
+      // Left accent bar for the active cell WYSIWYG canvas
+      const barTop = 30;
+      const maxCellRows = 5;
+      const winStart = Math.max(0, Math.min(cell.lines.length - maxCellRows, os.noteRow - 2));
+      const visLines = cell.lines.slice(winStart, winStart + maxCellRows);
+      const cellH = Math.max(18, visLines.length * 14 + 4);
+
+      ctx.fillStyle = isCode ? 'rgba(92,225,230,0.09)' : 'rgba(255,255,255,0.04)';
+      ctx.fillRect(6, barTop, W - 12, cellH);
+      ctx.fillStyle = isCode ? '#5ce1e6' : '#ffd166';
+      ctx.fillRect(6, barTop, 2.5, cellH);
+
+      visLines.forEach((line, i) => {
+        const ri = winStart + i;
+        const y = barTop + 12 + i * 14;
+        let textX = 13;
+        if (isCode) {
+          ctx.font = 'bold 10px Consolas, monospace';
+          const gutter = ri === 0 ? '= ' : '· ';
+          ctx.fillStyle = ri === 0 ? '#38bdf8' : 'rgba(56,189,248,0.42)';
+          ctx.fillText(gutter, 12, y);
+          textX = 12 + ctx.measureText(gutter).width;
+          ctx.fillStyle = '#e6f7ff';
+          ctx.fillText(line, textX, y, W - textX - 10);
+        } else {
+          drawTextLineStyled(ctx, line, textX, y, W - textX - 10, 10);
+        }
+        if (ri === os.noteRow && Math.floor(performance.now() / 450) % 2 === 0) {
+          const before = line.slice(0, Math.min(os.noteCol, line.length));
+          const cx = Math.min(W - 12, textX + ctx.measureText(before).width);
+          ctx.fillStyle = isCode ? '#5ce1e6' : '#ffd166';
+          ctx.fillRect(cx, y - 9, 2, 11);
+        }
+      });
+
+      // Immutable output strip directly beneath cell (`=>` in accent, value in softer readable tint)
+      if (cell.output !== undefined) {
+        const oy = barTop + cellH + 4;
+        ctx.fillStyle = cell.isErr ? 'rgba(255,92,122,0.14)' : 'rgba(199,146,234,0.12)';
+        ctx.fillRect(6, oy, W - 52, 15);
+        ctx.fillStyle = cell.isErr ? '#ff5c7a' : '#a855f7';
+        ctx.fillRect(6, oy, 2.5, 15);
+        ctx.font = 'bold 8.5px Consolas, monospace';
+        ctx.fillStyle = cell.isErr ? '#ff5c7a' : '#c084fc';
+        const arrow = '=> ';
+        ctx.fillText(arrow, 12, oy + 10.5);
+        const ax = 12 + ctx.measureText(arrow).width;
+        ctx.fillStyle = cell.isErr ? '#ffd6de' : '#ede0ff';
+        ctx.fillText(cell.output, ax, oy + 10.5, W - ax - 54);
+      }
+
+      ctx.font = '6.5px Consolas, monospace';
+      ctx.fillStyle = 'rgba(155,175,210,0.65)';
+      ctx.fillText('F5:Run  Shift+↵:Next  ^A:→AI', 6, H - 3.5);
+      drawAvatar2D(0.62);
+      return;
+    }
+
+    // Single-screen 240x135 notebook view (cursor skips immutable `=>` output rows)
+    ctx.fillStyle = 'rgba(14, 18, 28, 0.36)';
+    ctx.fillRect(0, 13, W, H - 13);
+
+    ctx.fillStyle = 'rgba(24, 30, 48, 0.72)';
+    ctx.fillRect(0, 13, W, 12);
+    ctx.font = 'bold 7.5px "Yu Gothic UI", Consolas, monospace';
+    ctx.fillStyle = '#ffd166';
+    ctx.fillText(`✎ ${n.title}`, 6, 21.5, 145);
+
+    const rows = buildNoteVisualRows(n);
+    const curRowIdx = rows.findIndex(r => r.kind !== 'out' && r.cellIdx === os.noteCell && r.rowIdx === os.noteRow);
+    const maxVis = 8;
+    const winStart = Math.max(0, Math.min(rows.length - maxVis, curRowIdx - 4));
+    const vis = rows.slice(winStart, winStart + maxVis);
+
+    vis.forEach((row, i) => {
+      const y = 35 + i * 10.5;
+      const isCur = row.kind !== 'out' && row.cellIdx === os.noteCell && row.rowIdx === os.noteRow;
+      const inActiveCell = row.cellIdx === os.noteCell;
+      if (row.kind === 'code') {
+        ctx.fillStyle = inActiveCell ? 'rgba(92,225,230,0.14)' : 'rgba(92,225,230,0.06)';
+        ctx.fillRect(3, y - 7.5, W - 6, 9.5);
+        ctx.fillStyle = '#5ce1e6';
+        ctx.fillRect(3, y - 7.5, 2, 9.5);
+      } else if (row.kind === 'out') {
+        ctx.fillStyle = row.isErr ? 'rgba(255,92,122,0.12)' : 'rgba(199,146,234,0.08)';
+        ctx.fillRect(3, y - 7.5, W - 6, 9.5);
+        ctx.fillStyle = row.isErr ? '#ff6b86' : '#c792ea';
+        ctx.fillRect(3, y - 7.5, 2, 9.5);
+      } else if (inActiveCell) {
+        ctx.fillStyle = 'rgba(255,255,255,0.05)';
+        ctx.fillRect(3, y - 7.5, W - 6, 9.5);
+      }
+
+      let tx = 8;
+      if (row.kind === 'text') {
+        drawTextLineStyled(ctx, row.text, tx, y, W - tx - 8, 8);
+      } else {
+        ctx.font = '7.5px Consolas, monospace';
+        if (row.gutter) {
+          ctx.fillStyle = row.kind === 'code'
+            ? (row.isFirstCode ? '#38bdf8' : 'rgba(56,189,248,0.42)')
+            : (row.isErr ? '#ff5c7a' : '#c084fc');
+          ctx.fillText(row.gutter, 8, y);
+          tx = 8 + ctx.measureText(row.gutter).width;
+        }
+        ctx.fillStyle = row.kind === 'code' ? '#e6f7ff' : (row.isErr ? '#ffd6de' : '#ede0ff');
+        ctx.fillText(row.text, tx, y, W - tx - 8);
+      }
+
+      if (isCur && Math.floor(performance.now() / 450) % 2 === 0) {
+        const before = row.text.slice(0, Math.min(os.noteCol, row.text.length));
+        const cx = Math.min(W - 10, tx + ctx.measureText(before).width);
+        ctx.fillStyle = row.kind === 'code' ? '#5ce1e6' : '#ffd166';
+        ctx.fillRect(cx, y - 6.5, 1.8, 7.5);
+      }
+    });
+
+    drawAvatar2D(0.62);
+    ctx.font = '6.5px Consolas, monospace';
+    ctx.fillStyle = 'rgba(155,175,210,0.65)';
+    ctx.fillText('F5:Run  Shift+↵:Next  ^A:→AI', 6, H - 3.5);
   }
 
   function drawStage3DOverlay() {
-    ctx.font = 'bold 8px Consolas, monospace';
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    ctx.fillText('3D STAGE (AYATSURI)', 8, 25);
+    const hh = String(Math.floor(os.solarHour) % 24).padStart(2, '0');
+    const mm = String(Math.floor((os.solarHour % 1) * 60)).padStart(2, '0');
+    if (os.extLcd) {
+      // In dual-screen Signage mode, the 3D avatar is mirrored onto the big 2.8" top display;
+      // the 1.14" bottom display acts as a quiet desk-side telemetry/music strip.
+      ctx.fillStyle = 'rgba(10, 14, 24, 0.72)';
+      ctx.fillRect(0, 13, W, H - 13);
+      ctx.font = 'bold 24px Consolas, monospace';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(`${hh}:${mm}`, 12, 52);
+      ctx.font = 'bold 9px Consolas, monospace';
+      ctx.fillStyle = '#5ef29d';
+      ctx.fillText(`G1: ${hwPins[0].val}`, 12, 74);
+      ctx.fillStyle = audio.playing ? '#ff9ecb' : '#7a87a6';
+      ctx.fillText(audio.playing ? `♪ ${audio.currentFile.replace(/\.mp3$/i, '')}` : '♪ —', 12, 92, 160);
+      ctx.font = '6.5px Consolas, monospace';
+      ctx.fillStyle = 'rgba(180,225,255,0.55)';
+      ctx.fillText('Tab:Home', 12, H - 5);
+      return;
+    }
+    // Single-screen 240x135 Signage overlay over Three.js 3D avatar
+    ctx.font = 'bold 18px Consolas, monospace';
+    ctx.fillStyle = 'rgba(255,255,255,0.92)';
+    ctx.fillText(`${hh}:${mm}`, 8, 34);
+    ctx.font = '7.5px Consolas, monospace';
+    ctx.fillStyle = '#5ef29d';
+    ctx.fillText(`G1 ${hwPins[0].val}`, 8, 46);
+    if (audio.playing) {
+      ctx.fillStyle = '#ff9ecb';
+      ctx.fillText(`♪ ${audio.currentFile.replace(/\.mp3$/i, '')}`, 8, H - 14, 150);
+    }
     ctx.font = '6.5px Consolas, monospace';
-    ctx.fillStyle = 'rgba(180,225,255,0.7)';
-    ctx.fillText('Drag or ←/→ to orbit  [Esc/Tab] Home  [M] Music', 8, H - 5);
+    ctx.fillStyle = 'rgba(180,225,255,0.55)';
+    ctx.fillText('Tab:Home', 8, H - 5);
   }
 
   function drawEpubReader() {
-    ctx.fillStyle = '#14171f';
+    if (os.extLcd) {
+      // Asymmetric Dual-Screen Mode: 1.14" built-in LCD is the Reader Companion / Progress & BGM Deck (no duplicated body text!)
+      ctx.fillStyle = 'rgba(12, 16, 26, 0.55)';
+      ctx.fillRect(0, 13, W, H - 13);
+
+      const p = epub.pages[epub.page];
+      const pct = Math.round(((epub.page + 1) / epub.pages.length) * 100);
+
+      ctx.font = 'bold 10px "Yu Gothic UI", sans-serif';
+      ctx.fillStyle = '#7ad9e8';
+      ctx.fillText(p.ch, 10, 32, W - 20);
+
+      // Large page counter + progress bar
+      ctx.font = 'bold 20px Consolas, monospace';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(`${epub.page + 1} / ${epub.pages.length}`, 10, 62);
+      ctx.font = 'bold 11px Consolas, monospace';
+      ctx.fillStyle = '#5ef29d';
+      ctx.fillText(`${pct}%`, 96, 60);
+
+      ctx.fillStyle = 'rgba(255,255,255,0.14)';
+      roundRect(10, 70, W - 64, 6, 3); ctx.fill();
+      ctx.fillStyle = '#5ce1e6';
+      roundRect(10, 70, (W - 64) * ((epub.page + 1) / epub.pages.length), 6, 3); ctx.fill();
+
+      ctx.font = 'bold 8.5px Consolas, monospace';
+      ctx.fillStyle = audio.playing ? '#ff9ecb' : '#7a87a6';
+      ctx.fillText(audio.playing ? `♪ ${audio.currentFile.replace(/\.mp3$/i, '')}` : '♪ —', 10, 98, 165);
+
+      drawAvatar2D(0.62);
+      return;
+    }
+
+    ctx.fillStyle = 'rgba(14, 17, 25, 0.42)';
     ctx.fillRect(0, 13, W, H - 13);
 
     const p = epub.pages[epub.page];
-    ctx.fillStyle = '#1f2533';
+    ctx.fillStyle = 'rgba(24, 30, 46, 0.72)';
     ctx.fillRect(0, 13, W, 13);
     ctx.font = 'bold 7.5px "Yu Gothic UI", sans-serif';
     ctx.fillStyle = '#7ad9e8';
@@ -1580,22 +3293,60 @@
       ctx.fillText(line, 8, 39 + idx * 10.5);
     });
 
-    drawAvatar2D(0.48);
-
-    ctx.font = '6.5px Consolas, monospace';
-    ctx.fillStyle = '#7a87a6';
-    ctx.fillText('←/→ Page   [M] Music HUD   [Esc] Home', 8, H - 4);
+    drawAvatar2D(0.62);
   }
 
   function drawAgentConsole() {
-    ctx.fillStyle = 'rgba(10, 14, 24, 0.84)';
+    if (os.extLcd) {
+      // Asymmetric Dual-Screen Mode: 1.14" built-in LCD is the Input / Status / Action Deck (transcript lives on top 2.8"!)
+      ctx.fillStyle = 'rgba(12, 16, 26, 0.56)';
+      ctx.fillRect(0, 13, W, H - 13);
+
+      const sess = getActiveSession();
+      const statusText = os.qjsRunning ? 'EXEC: QUICKJS' : os.tlsActive ? 'ZCLAW: THINKING' : 'READY';
+      const statusCol = os.qjsRunning ? '#c792ea' : os.tlsActive ? '#5ce1e6' : '#5ef29d';
+
+      ctx.fillStyle = statusCol;
+      ctx.fillRect(8, 22, 6, 12);
+      ctx.font = 'bold 11px Consolas, monospace';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(statusText, 19, 32);
+
+      // Live input preview box (mirrors what user is typing in prompt bar / SKK)
+      const draft = document.getElementById('agentInput').value;
+      ctx.fillStyle = 'rgba(8, 12, 22, 0.88)';
+      roundRect(8, 42, W - 62, 34, 5); ctx.fill();
+      ctx.strokeStyle = draft ? '#5ce1e6' : '#354261';
+      ctx.lineWidth = 1.2; ctx.stroke();
+
+      ctx.font = 'bold 9.5px "Yu Gothic UI", Consolas, monospace';
+      ctx.fillStyle = draft ? '#ffffff' : '#6e7c9e';
+      ctx.fillText(draft || 'Press [/] to type...', 14, 62, W - 74);
+
+      ctx.fillStyle = 'rgba(255,209,102,0.16)';
+      roundRect(8, 86, 76, 20, 4); ctx.fill();
+      ctx.font = 'bold 8.5px Consolas, monospace';
+      ctx.fillStyle = '#ffd166';
+      ctx.fillText('N: Note', 16, 99);
+
+      ctx.fillStyle = 'rgba(92,225,230,0.14)';
+      roundRect(90, 86, 68, 20, 4); ctx.fill();
+      ctx.fillStyle = '#8ef5fa';
+      ctx.fillText(`${sess.messages.length} msgs`, 98, 99);
+
+      drawAvatar2D(0.68);
+      return;
+    }
+
+    ctx.fillStyle = 'rgba(12, 16, 28, 0.38)';
     ctx.fillRect(0, 13, W, H - 13);
 
+    const sess = getActiveSession();
     ctx.font = 'bold 7.5px Consolas, monospace';
     ctx.fillStyle = '#5ce1e6';
-    ctx.fillText('ZCLAW // QUICKJS HARDWARE SANDBOX', 6, 24);
+    ctx.fillText(`ZCLAW // ${sess.title}`, 6, 24, 185);
 
-    const recent = agentView.history.slice(-6);
+    const recent = sess.messages.slice(-6);
     let y = 37;
     ctx.font = '7.5px "Yu Gothic UI", Consolas, monospace';
     for (const h of recent) {
@@ -1605,10 +3356,89 @@
       y += 13;
     }
 
-    drawAvatar2D(0.72);
+    drawAvatar2D(0.62);
     ctx.font = '6.5px Consolas, monospace';
-    ctx.fillStyle = '#7a87a6';
-    ctx.fillText('Use prompt bar below or [/]   [Esc] Home', 6, H - 4);
+    ctx.fillStyle = 'rgba(155,175,210,0.65)';
+    ctx.fillText('N:Note  /:Prompt', 6, H - 4);
+  }
+
+  function drawHwMonitor() {
+    if (os.extLcd) {
+      // Asymmetric Dual-Screen Mode: 1.14" built-in LCD is a Big Tactile Probe Switchboard (graph & pin table live on top 2.8"!)
+      ctx.fillStyle = 'rgba(12, 16, 26, 0.56)';
+      ctx.fillRect(0, 13, W, H - 13);
+
+      ctx.font = 'bold 9px Consolas, monospace';
+      ctx.fillStyle = '#c792ea';
+      ctx.fillText('PROBE SWITCHBOARD', 8, 27);
+
+      hwProbes.forEach((pr, idx) => {
+        const y = 35 + idx * 27;
+        const sel = idx === os.hwSelIdx;
+        ctx.fillStyle = sel ? 'rgba(92,225,230,0.18)' : 'rgba(20,26,40,0.65)';
+        roundRect(8, y, W - 64, 22, 4); ctx.fill();
+        if (sel) {
+          ctx.strokeStyle = '#5ce1e6'; ctx.lineWidth = 1.2; ctx.stroke();
+        }
+        // Big ON/OFF pill
+        ctx.fillStyle = pr.active ? '#5ef29d' : '#4a5570';
+        roundRect(13, y + 5, 22, 12, 6); ctx.fill();
+        ctx.font = 'bold 7.5px Consolas, monospace';
+        ctx.fillStyle = pr.active ? '#0a1410' : '#cdd6eb';
+        ctx.fillText(pr.active ? 'ON' : 'OFF', pr.active ? 18 : 16, y + 13.5);
+
+        ctx.font = 'bold 9.5px Consolas, monospace';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(pr.name.replace('.js', ''), 41, y + 14, 120);
+      });
+
+      drawAvatar2D(0.62);
+      return;
+    }
+
+    ctx.fillStyle = 'rgba(12, 16, 26, 0.40)';
+    ctx.fillRect(0, 13, W, H - 13);
+
+    // Top: Pin status chips
+    ctx.font = 'bold 7px Consolas, monospace';
+    ctx.fillStyle = '#5ef29d';
+    ctx.fillText('GPIO / BUS', 6, 23);
+    hwPins.forEach((p, idx) => {
+      const col = idx % 3, row = Math.floor(idx / 3);
+      const x = 6 + col * 76, y = 26 + row * 14;
+      ctx.fillStyle = p.guarded ? 'rgba(255,92,122,0.16)' : 'rgba(92,225,230,0.12)';
+      roundRect(x, y, 72, 12, 3);
+      ctx.fill();
+      ctx.font = '6.5px Consolas, monospace';
+      ctx.fillStyle = p.guarded ? '#ff8fa3' : '#9eeaf2';
+      ctx.fillText(`${p.pin}:${p.val}`, x + 4, y + 8.5);
+    });
+
+    // Bottom: Scheduled QuickJS Probes
+    ctx.font = 'bold 7px Consolas, monospace';
+    ctx.fillStyle = '#c792ea';
+    ctx.fillText('PROBES (ONESHOT QJS · RAM 0K IDLE)', 6, 64);
+
+    hwProbes.forEach((pr, idx) => {
+      const y = 70 + idx * 17;
+      const sel = idx === os.hwSelIdx;
+      if (sel) {
+        ctx.fillStyle = 'rgba(199,146,234,0.18)';
+        roundRect(6, y - 2, 176, 15, 3);
+        ctx.fill();
+      }
+      ctx.fillStyle = pr.active ? '#5ef29d' : '#657391';
+      ctx.fillRect(9, y + 2, 4, 7);
+      ctx.font = sel ? 'bold 7.5px Consolas, monospace' : '7px Consolas, monospace';
+      ctx.fillStyle = sel ? '#ffffff' : '#b7c4e0';
+      ctx.fillText(`${pr.name} [${pr.target}]`, 16, y + 6);
+      ctx.font = '6px Consolas, monospace';
+      ctx.fillStyle = pr.active ? '#7ee3b8' : '#7784a3';
+      const st = pr.active ? `ON ${pr.interval}s · ${pr.lastVal} (${pr.lastMs}ms)` : `OFF · last ${pr.lastVal}`;
+      ctx.fillText(st, 16, y + 12);
+    });
+
+    drawAvatar2D(0.62);
   }
 
   function drawMusicOverlay() {
@@ -1659,6 +3489,569 @@
     ctx.restore();
   }
 
+    // ---------- MSP2807 External LCD (320x240) Renderer ----------
+  function drawMspBackground(t, quietAmt) {
+    const [cTop, cMid, cBot] = skyColors(os.solarHour);
+    const g = mctx.createLinearGradient(0, 0, 0, MH);
+    g.addColorStop(0, cTop);
+    g.addColorStop(0.55, cMid);
+    g.addColorStop(1, cBot);
+    mctx.fillStyle = g;
+    mctx.fillRect(0, 0, MW, MH);
+
+    const energy = 1 + audio.level * (1.6 - quietAmt * 1.1);
+    const alpha = 1 - quietAmt * 0.55;
+    if (os.bg === 'wave') {
+      for (let w = 0; w < 3; w++) {
+        mctx.beginPath();
+        const baseY = 128 + w * 22 + quietAmt * 22;
+        const amp = (14 + w * 6) * energy * (1 - quietAmt * 0.35);
+        mctx.moveTo(0, MH);
+        for (let x = 0; x <= MW; x += 8) {
+          const y = baseY + Math.sin(x * 0.018 + t * (1.1 + w * 0.35) + w * 1.4) * amp
+                          + Math.cos(x * 0.009 - t * 0.7) * (6 * energy);
+          mctx.lineTo(x, y);
+        }
+        mctx.lineTo(MW, MH);
+        mctx.closePath();
+        mctx.fillStyle = w === 0 ? `rgba(92,225,230,${0.14 * alpha})` : w === 1 ? `rgba(255,126,182,${0.11 * alpha})` : `rgba(255,255,255,${0.08 * alpha})`;
+        mctx.fill();
+        mctx.strokeStyle = w === 0 ? `rgba(130,240,255,${0.42 * alpha})` : `rgba(255,255,255,${0.16 * alpha})`;
+        mctx.stroke();
+      }
+    } else if (os.bg === 'ocean') {
+      for (let i = 0; i < 42; i++) {
+        const sx = (i * 61 + 13) % MW;
+        const sy = (i * 37 + 9) % 115;
+        mctx.fillStyle = `rgba(255,255,240,${(0.35 + 0.65 * Math.abs(Math.sin(t * 1.5 + i))) * 0.75 * alpha})`;
+        mctx.fillRect(sx, sy, 1.5, 1.5);
+      }
+      mctx.fillStyle = 'rgba(8, 18, 42, 0.55)';
+      mctx.fillRect(0, 128, MW, MH - 128);
+      for (let y = 128; y < MH; y += 4) {
+        const span = (y - 128) * 1.1 + 14 * energy;
+        const ox = Math.sin(t * 2.2 + y * 0.3) * 8;
+        mctx.fillStyle = `rgba(255, 220, 180, ${0.18 * alpha})`;
+        mctx.fillRect(MW * 0.45 - span * 0.5 + ox, y, span, 1.5);
+      }
+    } else if (os.bg === 'solar') {
+      for (let i = 0; i < 50; i++) {
+        const sx = ((i * 73 - t * (10 + (i % 5) * 4)) % MW + MW) % MW;
+        const sy = (i * 43) % MH;
+        mctx.fillStyle = `rgba(220,240,255,${0.6 * alpha})`;
+        mctx.fillRect(sx, sy, 1.5, 1.5);
+      }
+      mctx.save();
+      mctx.translate(108, 122 + Math.sin(t * 1.4) * 6);
+      mctx.rotate(Math.sin(t * 0.6) * 0.14);
+      mctx.beginPath();
+      mctx.moveTo(0, -44 * energy * 0.85);
+      mctx.lineTo(40, 0);
+      mctx.lineTo(0, 44 * energy * 0.85);
+      mctx.lineTo(-40, 0);
+      mctx.closePath();
+      mctx.fillStyle = `rgba(255, 214, 130, ${0.24 * alpha})`;
+      mctx.fill();
+      mctx.strokeStyle = `rgba(255, 235, 180, ${0.7 * alpha})`;
+      mctx.stroke();
+      mctx.restore();
+    } else if (os.bg === 'flower') {
+      for (let i = 0; i < 24; i++) {
+        const px = ((i * 41 + t * (14 + (i % 4) * 4)) % (MW + 24)) - 12;
+        const py = ((i * 29 + Math.sin(t * 1.4 + i) * 18 + t * 6) % (MH + 20)) - 10;
+        mctx.save();
+        mctx.translate(px, py);
+        mctx.rotate(t + i);
+        mctx.fillStyle = i % 2 === 0 ? `rgba(255,165,205,${0.42 * alpha})` : `rgba(255,220,235,${0.32 * alpha})`;
+        mctx.beginPath();
+        mctx.ellipse(0, 0, 6.5 * energy * 0.85, 3, 0, 0, Math.PI * 2);
+        mctx.fill();
+        mctx.restore();
+      }
+    }
+    if (quietAmt > 0.01) {
+      mctx.fillStyle = `rgba(8, 10, 18, ${quietAmt * 0.66})`;
+      mctx.fillRect(0, 0, MW, MH);
+    }
+  }
+
+  function drawMspAvatar(cx, cy, sc) {
+    mctx.save();
+    mctx.translate(cx, cy);
+    mctx.rotate(avatar.tilt);
+    mctx.scale(avatar.scaleX * sc, avatar.scaleY * sc);
+
+    mctx.fillStyle = 'rgba(0,0,0,0.32)';
+    mctx.beginPath();
+    mctx.ellipse(0, 26, 20, 4.5, 0, 0, Math.PI * 2);
+    mctx.fill();
+
+    for (const dir of [-1, 1]) {
+      mctx.save();
+      mctx.translate(dir * 12, -16);
+      mctx.rotate(dir * 0.22 + avatar.earLag);
+      mctx.fillStyle = '#38bdf8';
+      mctx.beginPath();
+      mctx.moveTo(-3.5, 2);
+      mctx.lineTo(0, -11);
+      mctx.lineTo(3.5, 2);
+      mctx.closePath();
+      mctx.fill();
+      mctx.restore();
+    }
+
+    mctx.fillStyle = '#dce6ff';
+    mctx.beginPath(); mctx.roundRect(-13, 11, 26, 13, 5); mctx.fill();
+    mctx.fillStyle = '#38bdf8';
+    mctx.fillRect(-6, 15, 12, 5);
+
+    mctx.fillStyle = '#f2f6ff';
+    mctx.beginPath(); mctx.roundRect(-22, -17, 44, 30, 8); mctx.fill();
+    mctx.fillStyle = '#151c2e';
+    mctx.beginPath(); mctx.roundRect(-18, -13, 36, 22, 5); mctx.fill();
+
+    const gx = avatar.gazeX * 3.5, gy = avatar.gazeY * 2.5;
+    const eyeCol = avatar.mood === 'alert' ? '#ff6b86' : avatar.mood === 'think' ? '#ffd166' : '#5ce1e6';
+    mctx.fillStyle = eyeCol; mctx.strokeStyle = eyeCol; mctx.lineWidth = 1.8;
+    for (const ex of [-8, 8]) {
+      const x = ex + gx, y = -3 + gy;
+      if (avatar.blink > 0.4) {
+        mctx.beginPath(); mctx.moveTo(x - 3, y); mctx.lineTo(x + 3, y); mctx.stroke();
+      } else if (avatar.mood === 'happy') {
+        mctx.beginPath(); mctx.arc(x, y + 1, 3.2, Math.PI * 1.1, Math.PI * 1.9); mctx.stroke();
+      } else if (avatar.mood === 'sleepy') {
+        mctx.fillRect(x - 3, y, 6, 1.8);
+      } else {
+        mctx.beginPath(); mctx.ellipse(x, y, 2.7, 3.5, 0, 0, Math.PI * 2); mctx.fill();
+      }
+    }
+    mctx.fillStyle = 'rgba(255,126,182,0.72)';
+    mctx.fillRect(-14 + gx * 0.5, 1 + gy * 0.4, 4, 2);
+    mctx.fillRect(10 + gx * 0.5, 1 + gy * 0.4, 4, 2);
+
+    mctx.fillStyle = eyeCol;
+    if (avatar.mouthOpen > 0.15) {
+      mctx.beginPath(); mctx.ellipse(gx * 0.6, 4 + gy * 0.4, 3, 1 + avatar.mouthOpen * 2.5, 0, 0, Math.PI * 2); mctx.fill();
+    } else {
+      mctx.beginPath(); mctx.arc(gx * 0.6, 2.5 + gy * 0.4, 2.5, 0.15 * Math.PI, 0.85 * Math.PI); mctx.stroke();
+    }
+
+    if (audio.playing) {
+      mctx.strokeStyle = '#ff7eb6'; mctx.lineWidth = 2.4;
+      mctx.beginPath(); mctx.arc(0, -3, 23, Math.PI * 1.06, Math.PI * 1.94); mctx.stroke();
+      mctx.fillStyle = '#ff5c97';
+      mctx.beginPath(); mctx.roundRect(-25, -8, 4.5, 11, 2); mctx.fill();
+      mctx.beginPath(); mctx.roundRect(20.5, -8, 4.5, 11, 2); mctx.fill();
+    }
+    mctx.restore();
+  }
+
+  function drawMspExternal(t) {
+    if (!os.extLcd) return;
+    mctx.clearRect(0, 0, MW, MH);
+    drawMspBackground(os.bgPhase, os.quiet);
+
+    const hh = String(Math.floor(os.solarHour) % 24).padStart(2, '0');
+    const mm = String(Math.floor((os.solarHour % 1) * 60)).padStart(2, '0');
+
+    if (os.screen === 'stage3d') {
+      // Signage Mode on 2.8" MSP2807: 3D Avatar + Large Clock + Live Sensor + Spectrum!
+      mctx.font = 'bold 36px Consolas, monospace';
+      mctx.fillStyle = 'rgba(255,255,255,0.94)';
+      mctx.fillText(`${hh}:${mm}`, 16, 48);
+      mctx.font = 'bold 10px Consolas, monospace';
+      mctx.fillStyle = '#5ef29d';
+      mctx.fillText(`GPIO1 ${hwPins[0].val}  ·  I2C 0x3C,0x76`, 18, 66);
+
+      // Composite live Three.js 3D canvas onto the 320x240 signage stage
+      if (threeState.ok) {
+        mctx.drawImage(c3, 64, 24, 260, 195);
+      } else {
+        drawMspAvatar(224, 132, 1.9);
+      }
+
+      if (audio.playing) {
+        mctx.fillStyle = 'rgba(12,16,28,0.62)';
+        mctx.beginPath(); mctx.roundRect(14, 176, 154, 48, 6); mctx.fill();
+        mctx.font = 'bold 9px Consolas, monospace';
+        mctx.fillStyle = '#ff9ecb';
+        mctx.fillText(`♪ ${audio.currentFile.replace(/\.mp3$/i, '')}`, 22, 191, 138);
+        for (let i = 0; i < 16; i++) {
+          const bh = Math.max(2, (Math.sin(t * 14 + i * 0.9) * 0.5 + 0.5) * 20 * (0.4 + audio.level));
+          mctx.fillStyle = i % 2 === 0 ? '#5ce1e6' : '#ff7eb6';
+          mctx.fillRect(22 + i * 8.4, 217 - bh, 5, bh);
+        }
+      }
+      if (avatar.bubbleTimer > 0 && avatar.bubble) {
+        mctx.font = '10px "Yu Gothic UI", Consolas, monospace';
+        const bw = Math.min(200, mctx.measureText(avatar.bubble).width + 14);
+        mctx.fillStyle = 'rgba(12,16,28,0.88)';
+        mctx.beginPath(); mctx.roundRect(MW - bw - 14, 26, bw, 22, 5); mctx.fill();
+        mctx.strokeStyle = avatar.bubbleLevel === 'err' ? '#ff5c7a' : '#5ce1e6';
+        mctx.stroke();
+        mctx.fillStyle = '#eef4ff';
+        mctx.fillText(avatar.bubble, MW - bw - 7, 40, 186);
+      }
+    } else if (os.screen === 'home') {
+      // If user is browsing or editing SETTINGS / WI-FI / AI-ZCLAW, use 2.8" as a live detail & preview panel!
+      const cats = getCategories();
+      const curB = browserCurrent();
+      const topLabel = browser.stack[0]?.label;
+      const inWifi = topLabel === 'WI-FI' || (cats[os.catIdx]?.name === 'SETTINGS' && cats[os.catIdx].items[os.itemIdx]?.settingGroup === 'wifi');
+      const inZclaw = topLabel === 'AI / ZCLAW' || (cats[os.catIdx]?.name === 'SETTINGS' && cats[os.catIdx].items[os.itemIdx]?.settingGroup === 'zclaw');
+
+      if (inWifi && !settingPicker.active) {
+        mctx.fillStyle = 'rgba(10, 14, 24, 0.56)';
+        mctx.fillRect(0, 0, MW, MH);
+        mctx.fillStyle = 'rgba(20, 26, 42, 0.85)';
+        mctx.fillRect(0, 0, MW, 24);
+        mctx.font = 'bold 10.5px Consolas, monospace';
+        mctx.fillStyle = '#5ef29d';
+        mctx.fillText('SETTINGS // WI-FI NETWORK', 12, 16);
+
+        mctx.font = 'bold 13px Consolas, monospace';
+        mctx.fillStyle = settings.wifi ? '#ffffff' : '#ff8fa3';
+        mctx.fillText(settings.wifi ? `${settings.wifiSsid}  (${settings.wifiIp})` : 'RADIO OFF (AIRPLANE)', 14, 46);
+
+        const { used, free } = computeDram();
+        mctx.font = '9px Consolas, monospace';
+        mctx.fillStyle = '#9fd9e8';
+        mctx.fillText(`DRAM Free: ${free} / 334 KiB (Wi-Fi link: ${settings.wifi ? '-37K' : '0K'})`, 14, 64);
+
+        // Live AP Signal list on 2.8"
+        mctx.font = 'bold 8.5px Consolas, monospace';
+        mctx.fillStyle = '#8b97b5';
+        mctx.fillText('NEARBY 2.4GHz ACCESS POINTS', 14, 90);
+        MOCK_APS.forEach((ap, i) => {
+          const y = 104 + i * 28;
+          const isCur = ap.ssid === settings.wifiSsid && settings.wifi;
+          const isSel = curB && curB.label === 'SCAN' && curB.idx === i;
+          mctx.fillStyle = isSel ? 'rgba(92,225,230,0.18)' : 'rgba(16,22,36,0.75)';
+          mctx.beginPath(); mctx.roundRect(14, y, MW - 28, 22, 4); mctx.fill();
+          mctx.font = 'bold 9.5px Consolas, monospace';
+          mctx.fillStyle = isCur ? '#5ef29d' : '#eef4ff';
+          mctx.fillText(`${isCur ? '● ' : '  '}${ap.ssid}`, 20, y + 14);
+          mctx.font = '8.5px Consolas, monospace';
+          mctx.fillStyle = '#9aa8c7';
+          mctx.fillText(`${ap.sec}  ${ap.rssi}dBm`, MW - 104, y + 14);
+        });
+        return;
+      }
+
+      if (inZclaw && !settingPicker.active) {
+        const shownEp = (browser.stack.length >= 3 && browser.stack[1]?.label === 'ENDPOINTS')
+          ? getEditingEndpoint()
+          : getActiveEndpoint();
+        mctx.fillStyle = 'rgba(10, 14, 24, 0.56)';
+        mctx.fillRect(0, 0, MW, MH);
+        mctx.fillStyle = 'rgba(20, 26, 42, 0.85)';
+        mctx.fillRect(0, 0, MW, 24);
+        mctx.font = 'bold 10.5px Consolas, monospace';
+        mctx.fillStyle = '#5ce1e6';
+        mctx.fillText(`AI / ZCLAW // ${shownEp.name.toUpperCase()}`, 12, 16);
+
+        if (curB && curB.label === 'ENDPOINTS') {
+          mctx.font = 'bold 8.5px Consolas, monospace';
+          mctx.fillStyle = '#8b97b5';
+          mctx.fillText(`ENDPOINTS (${endpoints.length})`, 14, 42);
+          endpoints.slice(0, 6).forEach((item, i) => {
+            const y = 52 + i * 30;
+            const isAct = item.id === settings.activeEndpointId;
+            const isSel = curB.idx === i + 1;
+            mctx.fillStyle = isSel ? 'rgba(92,225,230,0.18)' : 'rgba(14,20,34,0.78)';
+            mctx.beginPath(); mctx.roundRect(14, y, MW - 28, 25, 4); mctx.fill();
+            mctx.font = 'bold 9.5px Consolas, monospace';
+            mctx.fillStyle = isAct ? '#5ef29d' : '#ffffff';
+            mctx.fillText(`${isAct ? '● ' : '○ '}${item.name} [${item.proto}]`, 20, y + 11);
+            mctx.font = '7.5px Consolas, monospace';
+            mctx.fillStyle = '#9aa8c7';
+            mctx.fillText(`${item.model} · ${item.url.replace(/^https?:\/\//, '')}`, 28, y + 21, MW - 54);
+          });
+          return;
+        }
+
+        const rows = [
+          ['endpoint',    `${shownEp.name} [${shownEp.proto}]${shownEp.id === settings.activeEndpointId ? ' ●' : ''}`, '#5ce1e6'],
+          ['url',         shownEp.url, '#9fd9e8'],
+          ['model',       shownEp.model, '#ffffff'],
+          ['api_token',   maskSecret(shownEp.apiKey), '#ffd166'],
+          ['gpio_guard',  settings.zclawPolicy, '#5ef29d'],
+        ];
+        rows.forEach(([k, v, col], i) => {
+          const y = 38 + i * 35;
+          mctx.fillStyle = 'rgba(14, 20, 34, 0.78)';
+          mctx.beginPath(); mctx.roundRect(14, y, MW - 28, 29, 4); mctx.fill();
+          mctx.font = '7.5px Consolas, monospace';
+          mctx.fillStyle = '#7e8fb3';
+          mctx.fillText(k, 22, y + 10);
+          mctx.font = 'bold 9.5px Consolas, monospace';
+          mctx.fillStyle = col;
+          mctx.fillText(v, 22, y + 23, MW - 48);
+        });
+        return;
+      }
+
+      const inSettings = settingPicker.active || (cats[os.catIdx]?.name === 'SETTINGS' && !curB);
+      if (inSettings) {
+        const def = settingPicker.active || cats[os.catIdx].items[os.itemIdx]?.settingDef;
+        if (def && def.key === 'scene') {
+          // For SCENE, let the 2.8" display shine as a pure full-screen wallpaper preview!
+          mctx.fillStyle = 'rgba(10, 14, 24, 0.65)';
+          mctx.beginPath(); mctx.roundRect(14, 14, 176, 36, 6); mctx.fill();
+          mctx.font = 'bold 11px Consolas, monospace';
+          mctx.fillStyle = '#ffd166';
+          mctx.fillText(`SCENE: ${os.bg.toUpperCase()}`, 22, 30);
+          mctx.font = '8.5px "Yu Gothic UI", sans-serif';
+          mctx.fillStyle = '#cfe0ff';
+          const opt = def.options.find(o => o.value === os.bg);
+          mctx.fillText(opt ? opt.desc : '', 22, 43, 160);
+          return;
+        }
+        if (def) {
+          mctx.fillStyle = 'rgba(10, 14, 24, 0.56)';
+          mctx.fillRect(0, 0, MW, MH);
+
+          mctx.fillStyle = 'rgba(20, 26, 42, 0.85)';
+          mctx.fillRect(0, 0, MW, 24);
+          mctx.font = 'bold 10.5px Consolas, monospace';
+          mctx.fillStyle = '#ffd166';
+          mctx.fillText(`SETTINGS // ${def.title}`, 12, 16);
+          if (settingPicker.active) {
+            mctx.fillStyle = '#5ce1e6';
+            mctx.fillText('EDITING', MW - 58, 16);
+          }
+
+          mctx.font = '10px "Yu Gothic UI", sans-serif';
+          mctx.fillStyle = '#b9c7e6';
+          mctx.fillText(def.summary, 14, 44);
+
+          // Current vs Candidate comparison card
+          const curVal = settingPicker.active ? settingPicker.origValue : def.get();
+          const candOpt = settingPicker.active
+            ? def.options[settingPicker.idx]
+            : (def.options.find(o => o.value === curVal) || def.options[0]);
+
+          mctx.fillStyle = 'rgba(14, 20, 34, 0.82)';
+          mctx.beginPath(); mctx.roundRect(14, 56, MW - 28, 72, 6); mctx.fill();
+          mctx.strokeStyle = settingPicker.active ? '#ffd166' : '#354363';
+          mctx.stroke();
+
+          mctx.font = '8.5px Consolas, monospace';
+          mctx.fillStyle = '#8b97b5';
+          mctx.fillText(settingPicker.active ? 'PREVIEW' : 'CURRENT VALUE', 24, 73);
+          mctx.font = 'bold 20px Consolas, monospace';
+          mctx.fillStyle = settingPicker.active ? '#ffd166' : '#ffffff';
+          mctx.fillText(candOpt.label, 24, 98, MW - 56);
+          mctx.font = '9.5px "Yu Gothic UI", sans-serif';
+          mctx.fillStyle = '#9fd9e8';
+          mctx.fillText(candOpt.desc, 24, 118, MW - 56);
+
+          // Visual meter for Brightness / Volume / Guard / Wi-Fi
+          if (def.key === 'brightness' || def.key === 'volume') {
+            const pct = Number(candOpt.value) / 100;
+            mctx.fillStyle = 'rgba(255,255,255,0.12)';
+            mctx.beginPath(); mctx.roundRect(14, 146, MW - 28, 12, 6); mctx.fill();
+            mctx.fillStyle = def.key === 'brightness' ? '#ffd166' : '#ff7eb6';
+            mctx.beginPath(); mctx.roundRect(14, 146, (MW - 28) * pct, 12, 6); mctx.fill();
+          } else if (def.key === 'zclawPolicy') {
+            mctx.font = '9px Consolas, monospace';
+            mctx.fillStyle = '#7ee3b8';
+            mctx.fillText('Grove / EXT (G1, G2, I2C0): ' + (candOpt.value === 'LOCKED' ? 'BLOCKED' : candOpt.value === 'READ_ONLY' ? 'READ ONLY' : 'READ + WRITE'), 14, 158);
+            mctx.fillStyle = '#ff8fa3';
+            mctx.fillText('Internal Bus (LCD G37, SD G40, KB): ALWAYS LOCKED', 14, 176);
+          } else if (def.key === 'wifi') {
+            const { used, free } = computeDram();
+            mctx.font = '9.5px Consolas, monospace';
+            mctx.fillStyle = '#5ef29d';
+            mctx.fillText(`DRAM Free: ${free} KiB / 334 KiB (Used ${used} KiB)`, 14, 158);
+          }
+          return;
+        }
+      }
+
+      // Main Companion Stage: Large Solar Clock + Large Avatar + Spectrum Visualizer
+      mctx.font = 'bold 34px Consolas, monospace';
+      mctx.fillStyle = 'rgba(255,255,255,0.90)';
+      mctx.fillText(`${hh}:${mm}`, 18, 52);
+      mctx.font = '9px Consolas, monospace';
+      mctx.fillStyle = '#9fd9e8';
+      mctx.fillText(`SCENE: ${os.bg.toUpperCase()} · ${hwProbes.filter(p => p.active).length} PROBES ACTIVE`, 20, 66);
+
+      // Large expressive avatar on top stage
+      const bob = Math.sin(t * (audio.playing ? 7.5 : 2.2)) * 4;
+      drawMspAvatar(232, 136 + bob, 1.85);
+
+      // Music Now Playing + Spectrum on bottom-left
+      if (audio.playing) {
+        mctx.fillStyle = 'rgba(12,16,28,0.68)';
+        mctx.beginPath(); mctx.roundRect(16, 168, 168, 54, 6); mctx.fill();
+        mctx.strokeStyle = 'rgba(255,126,182,0.55)';
+        mctx.stroke();
+        mctx.font = 'bold 9.5px Consolas, monospace';
+        mctx.fillStyle = '#ff9ecb';
+        mctx.fillText(`♪ ${audio.currentFile.replace(/\.mp3$/i, '')}`, 24, 184, 152);
+        for (let i = 0; i < 18; i++) {
+          const bh = Math.max(2, (Math.sin(t * 14 + i * 0.9) * 0.5 + 0.5) * 22 * (0.4 + audio.level));
+          mctx.fillStyle = i % 2 === 0 ? '#5ce1e6' : '#ff7eb6';
+          mctx.fillRect(24 + i * 8.2, 214 - bh, 5, bh);
+        }
+      }
+
+      if (avatar.bubbleTimer > 0 && avatar.bubble) {
+        mctx.font = '10px "Yu Gothic UI", Consolas, monospace';
+        const bw = Math.min(200, mctx.measureText(avatar.bubble).width + 14);
+        mctx.fillStyle = 'rgba(12,16,28,0.88)';
+        mctx.beginPath(); mctx.roundRect(MW - bw - 14, 34, bw, 22, 5); mctx.fill();
+        mctx.strokeStyle = avatar.bubbleLevel === 'err' ? '#ff5c7a' : '#5ce1e6';
+        mctx.stroke();
+        mctx.fillStyle = '#eef4ff';
+        mctx.fillText(avatar.bubble, MW - bw - 7, 48, 186);
+      }
+    } else if (os.screen === 'epub') {
+      // Spacious 320x240 EPUB Reader surface!
+      mctx.fillStyle = 'rgba(14, 17, 26, 0.45)';
+      mctx.fillRect(0, 0, MW, MH);
+      const p = epub.pages[epub.page];
+      mctx.fillStyle = 'rgba(24, 30, 48, 0.8)';
+      mctx.fillRect(0, 0, MW, 22);
+      mctx.font = 'bold 10.5px "Yu Gothic UI", sans-serif';
+      mctx.fillStyle = '#7ad9e8';
+      mctx.fillText(`${epub.title} — ${p.ch}`, 10, 15, 265);
+      mctx.fillStyle = '#9aa8c7';
+      mctx.fillText(`${epub.page + 1}/${epub.pages.length}`, MW - 30, 15);
+
+      p.lines.forEach((line, idx) => {
+        if (line.startsWith('  ')) {
+          mctx.fillStyle = '#5ef29d';
+          mctx.font = '10.5px Consolas, monospace';
+        } else {
+          mctx.fillStyle = '#eef3ff';
+          mctx.font = '11.5px "Yu Gothic UI", sans-serif';
+        }
+        mctx.fillText(line, 16, 46 + idx * 19);
+      });
+    } else if (os.screen === 'note') {
+      // Wide 320x240 Notebook overview (shows up to 13 lines + inline output!)
+      mctx.fillStyle = 'rgba(14, 18, 28, 0.42)';
+      mctx.fillRect(0, 0, MW, MH);
+      const n = getActiveNote();
+      mctx.fillStyle = 'rgba(24, 30, 48, 0.8)';
+      mctx.fillRect(0, 0, MW, 20);
+      mctx.font = 'bold 10px "Yu Gothic UI", Consolas, monospace';
+      mctx.fillStyle = '#ffd166';
+      mctx.fillText(`✎ ${n.title}`, 10, 14);
+
+      const rows = buildNoteVisualRows(n);
+      const curRowIdx = rows.findIndex(r => r.kind !== 'out' && r.cellIdx === os.noteCell && r.rowIdx === os.noteRow);
+      const maxMspRows = 13;
+      const mspStart = Math.max(0, Math.min(rows.length - maxMspRows, curRowIdx - 6));
+      rows.slice(mspStart, mspStart + maxMspRows).forEach((row, idx) => {
+        const y = 36 + idx * 15;
+        const inActiveCell = row.cellIdx === os.noteCell;
+        if (row.kind === 'code') {
+          mctx.fillStyle = inActiveCell ? 'rgba(92,225,230,0.18)' : 'rgba(92,225,230,0.07)';
+          mctx.fillRect(6, y - 10, MW - 12, 13);
+          mctx.fillStyle = '#5ce1e6'; mctx.fillRect(6, y - 10, 2.5, 13);
+        } else if (row.kind === 'out') {
+          mctx.fillStyle = row.isErr ? 'rgba(255,92,122,0.14)' : 'rgba(199,146,234,0.10)';
+          mctx.fillRect(6, y - 10, MW - 12, 13);
+          mctx.fillStyle = row.isErr ? '#ff6b86' : '#c792ea'; mctx.fillRect(6, y - 10, 2.5, 13);
+        } else if (inActiveCell) {
+          mctx.fillStyle = 'rgba(255,255,255,0.06)';
+          mctx.fillRect(6, y - 10, MW - 12, 13);
+        }
+        let tx = 13;
+        if (row.kind === 'text') {
+          drawTextLineStyled(mctx, row.text, tx, y, MW - tx - 10, 10);
+        } else {
+          mctx.font = '10px Consolas, monospace';
+          if (row.gutter) {
+            mctx.fillStyle = row.kind === 'code'
+              ? (row.isFirstCode ? '#38bdf8' : 'rgba(56,189,248,0.42)')
+              : (row.isErr ? '#ff5c7a' : '#c084fc');
+            mctx.fillText(row.gutter, 13, y);
+            tx = 13 + mctx.measureText(row.gutter).width;
+          }
+          mctx.fillStyle = row.kind === 'code' ? '#e6f7ff' : (row.isErr ? '#ffd6de' : '#ede0ff');
+          mctx.fillText(row.text, tx, y, MW - tx - 10);
+        }
+        if (row.kind !== 'out' && row.cellIdx === os.noteCell && row.rowIdx === os.noteRow && Math.floor(performance.now() / 450) % 2 === 0) {
+          const before = row.text.slice(0, Math.min(os.noteCol, row.text.length));
+          const cx = Math.min(MW - 12, tx + mctx.measureText(before).width);
+          mctx.fillStyle = row.kind === 'code' ? '#5ce1e6' : '#ffd166';
+          mctx.fillRect(cx, y - 9, 2, 11);
+        }
+      });
+    } else if (os.screen === 'agent') {
+      // Wide 320x240 Conversation transcript
+      mctx.fillStyle = 'rgba(12, 16, 28, 0.44)';
+      mctx.fillRect(0, 0, MW, MH);
+      const sess = getActiveSession();
+      mctx.fillStyle = 'rgba(22, 30, 48, 0.82)';
+      mctx.fillRect(0, 0, MW, 20);
+      mctx.font = 'bold 10px Consolas, monospace';
+      mctx.fillStyle = '#5ce1e6';
+      mctx.fillText(`ZCLAW TRANSCRIPT // ${sess.title}`, 10, 14);
+
+      const recent = sess.messages.slice(-11);
+      recent.forEach((h, idx) => {
+        const y = 38 + idx * 17;
+        mctx.font = '10px "Yu Gothic UI", Consolas, monospace';
+        mctx.fillStyle = h.role === 'user' ? '#ffd166' : h.role === 'ai' ? '#eef4ff' : '#7b8eb5';
+        const prefix = h.role === 'user' ? 'YOU > ' : h.role === 'ai' ? 'AI  ★ ' : 'SYS # ';
+        mctx.fillText(prefix + h.text, 10, y, MW - 20);
+      });
+    } else if (os.screen === 'hw') {
+      // Live Hardware Telemetry Graph + Pinout Matrix (Oscilloscope vibe!)
+      mctx.fillStyle = 'rgba(10, 14, 24, 0.48)';
+      mctx.fillRect(0, 0, MW, MH);
+      mctx.fillStyle = 'rgba(20, 28, 44, 0.85)';
+      mctx.fillRect(0, 0, MW, 20);
+      mctx.font = 'bold 10px Consolas, monospace';
+      mctx.fillStyle = '#5ef29d';
+      mctx.fillText('GPIO1 LIVE TELEMETRY & BUS MATRIX', 10, 14);
+
+      // Graph box
+      const gx = 12, gy = 30, gw = 296, gh = 112;
+      mctx.fillStyle = 'rgba(8, 12, 20, 0.78)';
+      mctx.fillRect(gx, gy, gw, gh);
+      mctx.strokeStyle = '#2c3b57';
+      mctx.strokeRect(gx, gy, gw, gh);
+      for (let i = 1; i < 4; i++) {
+        mctx.strokeStyle = 'rgba(92,225,230,0.12)';
+        mctx.beginPath(); mctx.moveTo(gx, gy + i * (gh / 4)); mctx.lineTo(gx + gw, gy + i * (gh / 4)); mctx.stroke();
+      }
+      // Plot temperature trace
+      mctx.beginPath();
+      os.tempHistory.forEach((v, i) => {
+        const x = gx + 8 + (i / (os.tempHistory.length - 1)) * (gw - 16);
+        const y = gy + gh - 12 - ((v - 23.0) / 3.0) * (gh - 24);
+        if (i === 0) mctx.moveTo(x, y); else mctx.lineTo(x, y);
+      });
+      mctx.strokeStyle = '#5ef29d';
+      mctx.lineWidth = 2;
+      mctx.stroke();
+      mctx.lineWidth = 1;
+      mctx.font = '8.5px Consolas, monospace';
+      mctx.fillStyle = '#7ee3b8';
+      mctx.fillText(`GPIO1/ADC: ${hwPins[0].val}  (threshold: 40.0C)`, gx + 8, gy + 14);
+
+      // Pinout table below graph
+      hwPins.forEach((p, idx) => {
+        const col = idx % 3, row = Math.floor(idx / 3);
+        const x = 12 + col * 100, y = 156 + row * 34;
+        mctx.fillStyle = p.guarded ? 'rgba(255,92,122,0.18)' : 'rgba(92,225,230,0.14)';
+        mctx.beginPath(); mctx.roundRect(x, y, 94, 26, 4); mctx.fill();
+        mctx.font = 'bold 9px Consolas, monospace';
+        mctx.fillStyle = p.guarded ? '#ff8fa3' : '#8ef5fa';
+        mctx.fillText(`${p.pin} [${p.mode}]`, x + 6, y + 11);
+        mctx.font = '8.5px Consolas, monospace';
+        mctx.fillStyle = '#dce6ff';
+        mctx.fillText(p.val, x + 6, y + 22);
+      });
+    }
+  }
+
   let lastTs = performance.now();
   function frame(now) {
     const dt = Math.min(0.05, (now - lastTs) / 1000);
@@ -1668,15 +4061,23 @@
     tickAudio(dt);
     updateAvatarPhysics(dt);
 
-    if (os.probeRegistered) {
-      os.probeTimer -= dt;
-      if (os.probeTimer <= 0) {
-        os.probeTimer = 5.0;
-        const temp = (24.0 + Math.random() * 1.4).toFixed(1);
+    for (const pr of hwProbes) {
+      if (!pr.active) continue;
+      pr.timer -= dt;
+      if (pr.timer <= 0) {
+        pr.timer = pr.interval;
+        if (pr.id === 'gpio1_temp') {
+          const v = Number((24.0 + Math.random() * 1.4).toFixed(1));
+          const temp = v.toFixed(1) + '°C';
+          pr.lastVal = temp;
+          hwPins[0].val = v.toFixed(1) + 'C';
+          os.tempHistory.push(v);
+          if (os.tempHistory.length > 24) os.tempHistory.shift();
+        }
         document.getElementById('groveLed').style.background = '#c792ea';
         os.qjsRunning = true;
         updateDramUI();
-        addLog('PROBE', `cron[gpio1_temp] wakeup -> GPIO1=${temp}°C (9ms, QJS freed)`, 'log-qjs');
+        addLog('PROBE', `cron[${pr.id}] wakeup -> ${pr.lastVal} (${pr.lastMs}ms, QJS freed)`, 'log-qjs');
         setTimeout(() => {
           os.qjsRunning = false;
           document.getElementById('groveLed').style.background = '#48f5a7';
@@ -1686,25 +4087,42 @@
     }
     if (os.toastTimer > 0) os.toastTimer -= dt;
 
+    // Smooth Expressive (0) <-> Quiet (1) transition inside unified XMB context
+    const targetQuiet = (os.screen === 'epub' || os.screen === 'note' || os.screen === 'agent' || os.screen === 'hw') ? 1.0 : 0.0;
+    os.quiet += (targetQuiet - os.quiet) * Math.min(1, dt * 6.5);
+    os.bgPhase += dt * (1.0 - os.quiet * 0.72);
+
     ctx.clearRect(0, 0, W, H);
 
     if (os.screen === 'stage3d') {
       renderThree(t);
+      if (os.extLcd) {
+        c3.classList.remove('visible');
+        drawBackground(os.bgPhase, 0.7);
+      } else {
+        c3.classList.add('visible');
+      }
       drawStage3DOverlay();
-    } else if (os.screen === 'epub') {
-      drawEpubReader();
-    } else if (os.screen === 'agent') {
-      drawBackground(t);
-      drawAgentConsole();
     } else {
-      drawBackground(t);
-      drawAvatar2D(1.0);
-      drawHomeXMB();
+      drawBackground(os.bgPhase, os.quiet);
+      if (os.screen === 'epub') {
+        drawEpubReader();
+      } else if (os.screen === 'note') {
+        drawNoteEditor();
+      } else if (os.screen === 'agent') {
+        drawAgentConsole();
+      } else if (os.screen === 'hw') {
+        drawHwMonitor();
+      } else {
+        // When Ext LCD is connected, the big avatar lives on the top MSP2807 stage!
+        if (!os.extLcd) drawAvatar2D(1.0);
+        drawHomeXMB();
+      }
     }
 
     drawStatusBar();
     drawMusicOverlay();
-    drawToast();
+    drawMspExternal(t);
 
     const [cTop, cMid, cBot] = skyColors(os.solarHour);
     document.getElementById('screenWrap').style.background = `linear-gradient(180deg, ${cTop}, ${cMid} 55%, ${cBot})`;
@@ -1713,6 +4131,7 @@
   }
 
   initThree();
+  applyPhysicalScale();
   updateDramUI();
   addLog('BOOT', 'CLAWPUTER-ADV OS Mock initialized (240x135)', 'log-ok');
   addLog('INFO', 'Keys: Arrows/Enter/Esc, [M] Music HUD, [Tab] 3D Stage, [Space] Poke', 'log-sys');
