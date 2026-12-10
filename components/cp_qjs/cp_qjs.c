@@ -34,6 +34,8 @@ typedef struct {
     bool cancelled;
     uint32_t next_timer_id;
     cp_qjs_timer_t timers[CP_QJS_MAX_TIMERS];
+    int ledc_ch_pin[CP_QJS_LEDC_MAX_CHANNELS];
+    bool i2c_bus_ready[2];
 } cp_qjs_exec_ctx_t;
 
 static uint64_t default_now_ms(void *user) {
@@ -186,6 +188,64 @@ static JSValue make_int_array(JSContext *ctx, const int *vals, size_t n) {
     return arr;
 }
 
+static int get_opt_int(JSContext *ctx, JSValueConst obj, const char *prop, int def_val) {
+    JSValue v = JS_GetPropertyStr(ctx, obj, prop);
+    int32_t out = def_val;
+    if (!JS_IsUndefined(v) && !JS_IsNull(v)) {
+        JS_ToInt32(ctx, &out, v);
+    }
+    JS_FreeValue(ctx, v);
+    return (int)out;
+}
+
+static bool get_opt_bool(JSContext *ctx, JSValueConst obj, const char *prop, bool def_val) {
+    JSValue v = JS_GetPropertyStr(ctx, obj, prop);
+    bool out = def_val;
+    if (!JS_IsUndefined(v) && !JS_IsNull(v)) {
+        out = JS_ToBool(ctx, v) > 0;
+    }
+    JS_FreeValue(ctx, v);
+    return out;
+}
+
+static int extract_bytes(JSContext *ctx, JSValueConst val, uint8_t *buf, size_t max_len) {
+    if (JS_IsNumber(val)) {
+        int32_t b = 0;
+        if (JS_ToInt32(ctx, &b, val) != 0) {
+            return -1;
+        }
+        buf[0] = (uint8_t)(b & 0xFF);
+        return 1;
+    }
+    size_t tlen = 0u;
+    uint8_t *raw = JS_GetUint8Array(ctx, &tlen, val);
+    if (raw) {
+        if (tlen == 0u || tlen > max_len) {
+            return -1;
+        }
+        memcpy(buf, raw, tlen);
+        return (int)tlen;
+    }
+    if (JS_IsArray(val)) {
+        JSValue lv = JS_GetPropertyStr(ctx, val, "length");
+        int32_t alen = 0;
+        JS_ToInt32(ctx, &alen, lv);
+        JS_FreeValue(ctx, lv);
+        if (alen < 1 || (size_t)alen > max_len) {
+            return -1;
+        }
+        for (int32_t i = 0; i < alen; i++) {
+            JSValue el = JS_GetPropertyUint32(ctx, val, (uint32_t)i);
+            int32_t b = 0;
+            JS_ToInt32(ctx, &b, el);
+            JS_FreeValue(ctx, el);
+            buf[i] = (uint8_t)(b & 0xFF);
+        }
+        return (int)alen;
+    }
+    return -1;
+}
+
 /* ---------- print / console ---------- */
 
 static JSValue js_print(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -203,262 +263,6 @@ static JSValue js_print(JSContext *ctx, JSValueConst this_val, int argc, JSValue
     }
     append_stdout(ec->out, "\n");
     return JS_UNDEFINED;
-}
-
-/* ---------- sys.* (device telemetry & pinout) ---------- */
-
-static JSValue js_sys_info(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    (void)this_val;
-    (void)argc;
-    (void)argv;
-    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
-    size_t free_b = 0u;
-    size_t largest_b = 0u;
-    if (ec->opts.heap_info) {
-        ec->opts.heap_info(&free_b, &largest_b, ec->opts.user);
-    }
-    JSValue obj = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, obj, "board", JS_NewString(ctx, "cardputer-adv"));
-    JS_SetPropertyStr(ctx, obj, "chip", JS_NewString(ctx, "esp32s3"));
-    JS_SetPropertyStr(ctx, obj, "psram", JS_NewBool(ctx, 0));
-    JS_SetPropertyStr(ctx, obj, "heapFree", JS_NewInt64(ctx, (int64_t)free_b));
-    JS_SetPropertyStr(ctx, obj, "heapLargest", JS_NewInt64(ctx, (int64_t)largest_b));
-    JS_SetPropertyStr(ctx, obj, "uptimeMs", JS_NewInt64(ctx, (int64_t)exec_now_ms(ec)));
-    JS_SetPropertyStr(ctx, obj, "screen", JS_NewString(ctx, screen_str(ec->world->screen)));
-    JS_SetPropertyStr(ctx, obj, "extLcd", JS_NewBool(ctx, ec->world->ext_lcd ? 1 : 0));
-    JS_SetPropertyStr(ctx, obj, "wifiOn", JS_NewBool(ctx, ec->world->wifi_on ? 1 : 0));
-    JS_SetPropertyStr(ctx, obj, "guard", JS_NewString(ctx, guard_str(ec->world->guard)));
-    JS_SetPropertyStr(ctx, obj, "dramModelKb", JS_NewInt32(ctx, cp_dram_used_kb(ec->world)));
-    JS_SetPropertyStr(ctx, obj, "dramLimitKb", JS_NewInt32(ctx, CP_DRAM_LIMIT_KB));
-    return obj;
-}
-
-static JSValue js_sys_pins(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    (void)this_val;
-    (void)argc;
-    (void)argv;
-    static const int EXT_PINS[] = {1, 2, 3, 4, 5, 6, 7, 10};
-    static const int LCD_PINS[] = {33, 34, 35, 36, 37, 38};
-    static const int SD_PINS[] = {12, 14, 39, 40};
-    static const int KB_PINS[] = {8, 9, 11, 13, 15};
-    static const int I2S_PINS[] = {41, 42, 43, 46};
-
-    JSValue obj = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, obj, "ext",
-                      make_int_array(ctx, EXT_PINS, sizeof(EXT_PINS) / sizeof(int)));
-
-    JSValue res = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, res, "lcd",
-                      make_int_array(ctx, LCD_PINS, sizeof(LCD_PINS) / sizeof(int)));
-    JS_SetPropertyStr(ctx, res, "sd", make_int_array(ctx, SD_PINS, sizeof(SD_PINS) / sizeof(int)));
-    JS_SetPropertyStr(ctx, res, "kb", make_int_array(ctx, KB_PINS, sizeof(KB_PINS) / sizeof(int)));
-    JS_SetPropertyStr(ctx, res, "i2s",
-                      make_int_array(ctx, I2S_PINS, sizeof(I2S_PINS) / sizeof(int)));
-    JS_SetPropertyStr(ctx, obj, "reserved", res);
-    return obj;
-}
-
-static JSValue js_sys_battery(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    (void)this_val;
-    (void)argc;
-    (void)argv;
-    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
-    cp_battery_info_t b = {0, 0, false};
-    if (ec->opts.battery) {
-        ec->opts.battery(&b, ec->opts.user);
-    }
-    JSValue obj = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, obj, "mv", JS_NewInt32(ctx, b.mv));
-    JS_SetPropertyStr(ctx, obj, "pct", JS_NewInt32(ctx, b.pct));
-    JS_SetPropertyStr(ctx, obj, "charging", JS_NewBool(ctx, b.charging ? 1 : 0));
-    return obj;
-}
-
-/* ---------- gpio.* (guarded by cp_core) ---------- */
-
-static JSValue js_gpio_is_reserved(JSContext *ctx, JSValueConst this_val, int argc,
-                                   JSValueConst *argv) {
-    (void)this_val;
-    int32_t pin = -1;
-    if (argc < 1 || JS_ToInt32(ctx, &pin, argv[0]) != 0 || pin < 0 || pin > 48) {
-        return JS_ThrowRangeError(ctx, "invalid GPIO pin");
-    }
-    return JS_NewBool(ctx, cp_qjs_is_internal_pin((int)pin) ? 1 : 0);
-}
-
-static JSValue js_gpio_mode(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    (void)this_val;
-    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
-    int32_t pin = -1;
-    if (argc < 2 || JS_ToInt32(ctx, &pin, argv[0]) != 0 || pin < 0 || pin > 48) {
-        return JS_ThrowRangeError(ctx, "invalid GPIO pin");
-    }
-    const char *mstr = JS_ToCString(ctx, argv[1]);
-    if (!mstr) {
-        return JS_ThrowTypeError(ctx, "mode must be a string");
-    }
-    cp_gpio_mode_t mode = CP_GPIO_MODE_IN;
-    bool valid = true;
-    if (strcmp(mstr, "in") == 0) {
-        mode = CP_GPIO_MODE_IN;
-    } else if (strcmp(mstr, "out") == 0) {
-        mode = CP_GPIO_MODE_OUT;
-    } else if (strcmp(mstr, "in_pullup") == 0) {
-        mode = CP_GPIO_MODE_IN_PULLUP;
-    } else if (strcmp(mstr, "in_pulldown") == 0) {
-        mode = CP_GPIO_MODE_IN_PULLDOWN;
-    } else {
-        valid = false;
-    }
-    JS_FreeCString(ctx, mstr);
-    if (!valid) {
-        return JS_ThrowRangeError(ctx, "mode must be in|out|in_pullup|in_pulldown");
-    }
-    cp_pin_kind_t kind = cp_qjs_is_internal_pin((int)pin) ? CP_PIN_INTERNAL : CP_PIN_EXT;
-    if (!check_and_record_pin(ec, kind, CP_PIN_OP_WRITE)) {
-        return JS_ThrowTypeError(ctx, "EACCES: GPIO%d mode blocked by guard", (int)pin);
-    }
-    bool ok = ec->opts.gpio_mode ? ec->opts.gpio_mode((int)pin, mode, ec->opts.user) : true;
-    return JS_NewBool(ctx, ok ? 1 : 0);
-}
-
-static JSValue js_gpio_read(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    (void)this_val;
-    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
-    int32_t pin = -1;
-    if (argc < 1 || JS_ToInt32(ctx, &pin, argv[0]) != 0 || pin < 0 || pin > 48) {
-        return JS_ThrowRangeError(ctx, "invalid GPIO pin");
-    }
-    cp_pin_kind_t kind = cp_qjs_is_internal_pin((int)pin) ? CP_PIN_INTERNAL : CP_PIN_EXT;
-    if (!check_and_record_pin(ec, kind, CP_PIN_OP_READ)) {
-        return JS_ThrowTypeError(ctx, "EACCES: GPIO%d read blocked by guard", (int)pin);
-    }
-    int val = ec->opts.gpio_read ? ec->opts.gpio_read((int)pin, ec->opts.user) : 0;
-    return JS_NewInt32(ctx, val);
-}
-
-static JSValue js_gpio_write(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    (void)this_val;
-    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
-    int32_t pin = -1;
-    int32_t val = 0;
-    if (argc < 2 || JS_ToInt32(ctx, &pin, argv[0]) != 0 || JS_ToInt32(ctx, &val, argv[1]) != 0 ||
-        pin < 0 || pin > 48) {
-        return JS_ThrowRangeError(ctx, "invalid GPIO pin or value");
-    }
-    cp_pin_kind_t kind = cp_qjs_is_internal_pin((int)pin) ? CP_PIN_INTERNAL : CP_PIN_EXT;
-    if (!check_and_record_pin(ec, kind, CP_PIN_OP_WRITE)) {
-        return JS_ThrowTypeError(ctx, "EACCES: GPIO%d write blocked by guard", (int)pin);
-    }
-    if (ec->opts.gpio_write) {
-        ec->opts.gpio_write((int)pin, val ? 1 : 0, ec->opts.user);
-    }
-    return JS_NewBool(ctx, 1);
-}
-
-static JSValue js_gpio_toggle(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    (void)this_val;
-    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
-    int32_t pin = -1;
-    if (argc < 1 || JS_ToInt32(ctx, &pin, argv[0]) != 0 || pin < 0 || pin > 48) {
-        return JS_ThrowRangeError(ctx, "invalid GPIO pin");
-    }
-    cp_pin_kind_t kind = cp_qjs_is_internal_pin((int)pin) ? CP_PIN_INTERNAL : CP_PIN_EXT;
-    if (!check_and_record_pin(ec, kind, CP_PIN_OP_WRITE)) {
-        return JS_ThrowTypeError(ctx, "EACCES: GPIO%d toggle blocked by guard", (int)pin);
-    }
-    int cur = ec->opts.gpio_read ? ec->opts.gpio_read((int)pin, ec->opts.user) : 0;
-    int nxt = cur ? 0 : 1;
-    if (ec->opts.gpio_write) {
-        ec->opts.gpio_write((int)pin, nxt, ec->opts.user);
-    }
-    return JS_NewInt32(ctx, nxt);
-}
-
-static JSValue js_gpio_analog_read(JSContext *ctx, JSValueConst this_val, int argc,
-                                   JSValueConst *argv) {
-    (void)this_val;
-    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
-    int32_t pin = -1;
-    if (argc < 1 || JS_ToInt32(ctx, &pin, argv[0]) != 0 || pin < 0 || pin > 48) {
-        return JS_ThrowRangeError(ctx, "invalid GPIO pin");
-    }
-    cp_pin_kind_t kind = cp_qjs_is_internal_pin((int)pin) ? CP_PIN_INTERNAL : CP_PIN_EXT;
-    if (!check_and_record_pin(ec, kind, CP_PIN_OP_READ)) {
-        return JS_ThrowTypeError(ctx, "EACCES: GPIO%d analogRead blocked by guard", (int)pin);
-    }
-    int mv = ec->opts.gpio_analog_read ? ec->opts.gpio_analog_read((int)pin, ec->opts.user) : 0;
-    return JS_NewInt32(ctx, mv);
-}
-
-static JSValue js_gpio_pwm(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    (void)this_val;
-    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
-    int32_t pin = -1;
-    int32_t freq = 0;
-    int32_t duty = 0;
-    if (argc < 3 || JS_ToInt32(ctx, &pin, argv[0]) != 0 || JS_ToInt32(ctx, &freq, argv[1]) != 0 ||
-        JS_ToInt32(ctx, &duty, argv[2]) != 0 || pin < 0 || pin > 48 || freq < 1 || freq > 40000 ||
-        duty < 0 || duty > 100) {
-        return JS_ThrowRangeError(ctx, "invalid pwm(pin, freqHz[1..40000], dutyPct[0..100])");
-    }
-    cp_pin_kind_t kind = cp_qjs_is_internal_pin((int)pin) ? CP_PIN_INTERNAL : CP_PIN_EXT;
-    if (!check_and_record_pin(ec, kind, CP_PIN_OP_WRITE)) {
-        return JS_ThrowTypeError(ctx, "EACCES: GPIO%d pwm blocked by guard", (int)pin);
-    }
-    bool ok = ec->opts.gpio_pwm
-                  ? ec->opts.gpio_pwm((int)pin, (uint32_t)freq, (uint8_t)duty, ec->opts.user)
-                  : false;
-    return JS_NewBool(ctx, ok ? 1 : 0);
-}
-
-static JSValue js_gpio_pwm_us(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    (void)this_val;
-    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
-    int32_t pin = -1;
-    int32_t freq = 0;
-    int32_t pulse_us = 0;
-    if (argc < 3 || JS_ToInt32(ctx, &pin, argv[0]) != 0 || JS_ToInt32(ctx, &freq, argv[1]) != 0 ||
-        JS_ToInt32(ctx, &pulse_us, argv[2]) != 0 || pin < 0 || pin > 48 || freq < 1 ||
-        freq > 40000 || pulse_us < 0) {
-        return JS_ThrowRangeError(ctx, "invalid pwmUs(pin, freqHz[1..40000], pulseUs)");
-    }
-    cp_pin_kind_t kind = cp_qjs_is_internal_pin((int)pin) ? CP_PIN_INTERNAL : CP_PIN_EXT;
-    if (!check_and_record_pin(ec, kind, CP_PIN_OP_WRITE)) {
-        return JS_ThrowTypeError(ctx, "EACCES: GPIO%d pwmUs blocked by guard", (int)pin);
-    }
-    bool ok = ec->opts.gpio_pwm_us ? ec->opts.gpio_pwm_us((int)pin, (uint32_t)freq,
-                                                          (uint32_t)pulse_us, ec->opts.user)
-                                   : false;
-    return JS_NewBool(ctx, ok ? 1 : 0);
-}
-
-static JSValue js_gpio_pulse_in(JSContext *ctx, JSValueConst this_val, int argc,
-                                JSValueConst *argv) {
-    (void)this_val;
-    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
-    int32_t pin = -1;
-    int32_t level = 1;
-    int32_t timeout_us = 30000;
-    if (argc < 1 || JS_ToInt32(ctx, &pin, argv[0]) != 0 || pin < 0 || pin > 48) {
-        return JS_ThrowRangeError(ctx, "invalid GPIO pin");
-    }
-    if (argc >= 2 && JS_ToInt32(ctx, &level, argv[1]) != 0) {
-        return JS_ThrowRangeError(ctx, "invalid pulse level");
-    }
-    if (argc >= 3 &&
-        (JS_ToInt32(ctx, &timeout_us, argv[2]) != 0 || timeout_us < 1 || timeout_us > 1000000)) {
-        return JS_ThrowRangeError(ctx, "invalid timeoutUs[1..1000000]");
-    }
-    cp_pin_kind_t kind = cp_qjs_is_internal_pin((int)pin) ? CP_PIN_INTERNAL : CP_PIN_EXT;
-    if (!check_and_record_pin(ec, kind, CP_PIN_OP_READ)) {
-        return JS_ThrowTypeError(ctx, "EACCES: GPIO%d pulseIn blocked by guard", (int)pin);
-    }
-    int32_t us =
-        ec->opts.gpio_pulse_in
-            ? ec->opts.gpio_pulse_in((int)pin, level ? 1 : 0, (uint32_t)timeout_us, ec->opts.user)
-            : 0;
-    return JS_NewInt32(ctx, us);
 }
 
 /* ---------- Timers & Promise sleep(ms) ---------- */
@@ -551,99 +355,498 @@ static JSValue js_sleep(JSContext *ctx, JSValueConst this_val, int argc, JSValue
     return promise;
 }
 
-/* ---------- i2c.* (Grove / external bus, guarded by cp_core) ---------- */
+/* ---------- esp.* (esp_system / esp_heap_caps / esp_timer) ---------- */
 
-static JSValue js_i2c_scan(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+static JSValue js_esp_info(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "board", JS_NewString(ctx, "cardputer-adv"));
+    JS_SetPropertyStr(ctx, obj, "chip", JS_NewString(ctx, "esp32s3"));
+    JS_SetPropertyStr(ctx, obj, "psram", JS_NewBool(ctx, 0));
+    JS_SetPropertyStr(ctx, obj, "screen", JS_NewString(ctx, screen_str(ec->world->screen)));
+    JS_SetPropertyStr(ctx, obj, "extLcd", JS_NewBool(ctx, ec->world->ext_lcd ? 1 : 0));
+    JS_SetPropertyStr(ctx, obj, "wifiOn", JS_NewBool(ctx, ec->world->wifi_on ? 1 : 0));
+    JS_SetPropertyStr(ctx, obj, "guard", JS_NewString(ctx, guard_str(ec->world->guard)));
+    JS_SetPropertyStr(ctx, obj, "dramModelKb", JS_NewInt32(ctx, cp_dram_used_kb(ec->world)));
+    JS_SetPropertyStr(ctx, obj, "dramLimitKb", JS_NewInt32(ctx, CP_DRAM_LIMIT_KB));
+    return obj;
+}
+
+static JSValue js_esp_heap(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
+    size_t free_b = 0u;
+    size_t largest_b = 0u;
+    if (ec->opts.heap_info) {
+        ec->opts.heap_info(&free_b, &largest_b, ec->opts.user);
+    }
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "free", JS_NewInt64(ctx, (int64_t)free_b));
+    JS_SetPropertyStr(ctx, obj, "largest", JS_NewInt64(ctx, (int64_t)largest_b));
+    return obj;
+}
+
+static JSValue js_esp_uptime_us(JSContext *ctx, JSValueConst this_val, int argc,
+                                JSValueConst *argv) {
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
+#ifdef ESP_PLATFORM
+    if (!ec->opts.now_ms) {
+        return JS_NewInt64(ctx, esp_timer_get_time());
+    }
+#endif
+    return JS_NewInt64(ctx, (int64_t)(exec_now_ms(ec) * 1000ULL));
+}
+
+static JSValue js_esp_pins(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    static const int EXT_PINS[] = {1, 2, 3, 4, 5, 6, 7, 10};
+    static const int LCD_PINS[] = {33, 34, 35, 36, 37, 38};
+    static const int SD_PINS[] = {12, 14, 39, 40};
+    static const int KB_PINS[] = {8, 9, 11, 13, 15};
+    static const int I2S_PINS[] = {41, 42, 43, 46};
+
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "ext",
+                      make_int_array(ctx, EXT_PINS, sizeof(EXT_PINS) / sizeof(int)));
+    JSValue res = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, res, "lcd",
+                      make_int_array(ctx, LCD_PINS, sizeof(LCD_PINS) / sizeof(int)));
+    JS_SetPropertyStr(ctx, res, "sd", make_int_array(ctx, SD_PINS, sizeof(SD_PINS) / sizeof(int)));
+    JS_SetPropertyStr(ctx, res, "kb", make_int_array(ctx, KB_PINS, sizeof(KB_PINS) / sizeof(int)));
+    JS_SetPropertyStr(ctx, res, "i2s",
+                      make_int_array(ctx, I2S_PINS, sizeof(I2S_PINS) / sizeof(int)));
+    JS_SetPropertyStr(ctx, obj, "reserved", res);
+    return obj;
+}
+
+static JSValue js_esp_battery(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
+    cp_battery_info_t b = {0, 0, false};
+    if (ec->opts.battery) {
+        ec->opts.battery(&b, ec->opts.user);
+    }
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "mv", JS_NewInt32(ctx, b.mv));
+    JS_SetPropertyStr(ctx, obj, "pct", JS_NewInt32(ctx, b.pct));
+    JS_SetPropertyStr(ctx, obj, "charging", JS_NewBool(ctx, b.charging ? 1 : 0));
+    return obj;
+}
+
+/* ---------- gpio.* (driver/gpio) ---------- */
+
+static JSValue js_gpio_is_reserved(JSContext *ctx, JSValueConst this_val, int argc,
+                                   JSValueConst *argv) {
+    (void)this_val;
+    int32_t pin = -1;
+    if (argc < 1 || JS_ToInt32(ctx, &pin, argv[0]) != 0 || pin < 0 || pin > 48) {
+        return JS_ThrowRangeError(ctx, "invalid GPIO pin");
+    }
+    return JS_NewBool(ctx, cp_qjs_is_internal_pin((int)pin) ? 1 : 0);
+}
+
+static JSValue js_gpio_config(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
-    int32_t bus = 0;
-    if (argc >= 1 && JS_ToInt32(ctx, &bus, argv[0]) != 0) {
-        return JS_ThrowRangeError(ctx, "invalid I2C bus");
+    if (argc < 1 || !JS_IsObject(argv[0])) {
+        return JS_ThrowTypeError(ctx, "gpio.config({ pin, mode, pullUp, pullDown }) expected");
     }
+    int pin = get_opt_int(ctx, argv[0], "pin", -1);
+    if (pin < 0 || pin > 48) {
+        return JS_ThrowRangeError(ctx, "invalid GPIO pin");
+    }
+    cp_gpio_cfg_t cfg = {pin, CP_GPIO_MODE_IN, false, false};
+    JSValue mv = JS_GetPropertyStr(ctx, argv[0], "mode");
+    if (!JS_IsUndefined(mv) && !JS_IsNull(mv)) {
+        const char *mstr = JS_ToCString(ctx, mv);
+        bool valid = true;
+        if (mstr && strcmp(mstr, "in") == 0) {
+            cfg.mode = CP_GPIO_MODE_IN;
+        } else if (mstr && strcmp(mstr, "out") == 0) {
+            cfg.mode = CP_GPIO_MODE_OUT;
+        } else if (mstr && strcmp(mstr, "in_out") == 0) {
+            cfg.mode = CP_GPIO_MODE_IN_OUT;
+        } else if (mstr && strcmp(mstr, "disable") == 0) {
+            cfg.mode = CP_GPIO_MODE_DISABLE;
+        } else {
+            valid = false;
+        }
+        if (mstr) {
+            JS_FreeCString(ctx, mstr);
+        }
+        JS_FreeValue(ctx, mv);
+        if (!valid) {
+            return JS_ThrowRangeError(ctx, "mode must be in|out|in_out|disable");
+        }
+    } else {
+        JS_FreeValue(ctx, mv);
+    }
+    cfg.pull_up = get_opt_bool(ctx, argv[0], "pullUp", false);
+    cfg.pull_down = get_opt_bool(ctx, argv[0], "pullDown", false);
+
+    cp_pin_kind_t kind = cp_qjs_is_internal_pin(pin) ? CP_PIN_INTERNAL : CP_PIN_EXT;
+    if (!check_and_record_pin(ec, kind, CP_PIN_OP_WRITE)) {
+        return JS_ThrowTypeError(ctx, "EACCES: GPIO%d config blocked by guard", pin);
+    }
+    bool ok = ec->opts.gpio_config ? ec->opts.gpio_config(&cfg, ec->opts.user) : true;
+    return JS_NewBool(ctx, ok ? 1 : 0);
+}
+
+static JSValue js_gpio_get(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
+    int32_t pin = -1;
+    if (argc < 1 || JS_ToInt32(ctx, &pin, argv[0]) != 0 || pin < 0 || pin > 48) {
+        return JS_ThrowRangeError(ctx, "invalid GPIO pin");
+    }
+    cp_pin_kind_t kind = cp_qjs_is_internal_pin((int)pin) ? CP_PIN_INTERNAL : CP_PIN_EXT;
+    if (!check_and_record_pin(ec, kind, CP_PIN_OP_READ)) {
+        return JS_ThrowTypeError(ctx, "EACCES: GPIO%d get blocked by guard", (int)pin);
+    }
+    int val = ec->opts.gpio_get ? ec->opts.gpio_get((int)pin, ec->opts.user) : 0;
+    return JS_NewInt32(ctx, val);
+}
+
+static JSValue js_gpio_set(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
+    int32_t pin = -1;
+    int32_t level = 0;
+    if (argc < 2 || JS_ToInt32(ctx, &pin, argv[0]) != 0 || JS_ToInt32(ctx, &level, argv[1]) != 0 ||
+        pin < 0 || pin > 48) {
+        return JS_ThrowRangeError(ctx, "invalid gpio.set(pin, level)");
+    }
+    cp_pin_kind_t kind = cp_qjs_is_internal_pin((int)pin) ? CP_PIN_INTERNAL : CP_PIN_EXT;
+    if (!check_and_record_pin(ec, kind, CP_PIN_OP_WRITE)) {
+        return JS_ThrowTypeError(ctx, "EACCES: GPIO%d set blocked by guard", (int)pin);
+    }
+    if (ec->opts.gpio_set) {
+        ec->opts.gpio_set((int)pin, level ? 1 : 0, ec->opts.user);
+    }
+    return JS_NewBool(ctx, 1);
+}
+
+/* ---------- ledc.* (driver/ledc) ---------- */
+
+static JSValue js_ledc_timer(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
+    if (argc < 1 || !JS_IsObject(argv[0])) {
+        return JS_ThrowTypeError(ctx, "ledc.timer({ id, freqHz, bits }) expected");
+    }
+    cp_ledc_timer_cfg_t cfg = {
+        .id = get_opt_int(ctx, argv[0], "id", 0),
+        .freq_hz = (uint32_t)get_opt_int(ctx, argv[0], "freqHz", 50),
+        .duty_bits = (uint8_t)get_opt_int(ctx, argv[0], "bits", 14),
+    };
+    if (cfg.id < 0 || cfg.id >= (int)CP_QJS_LEDC_MAX_TIMERS || cfg.freq_hz < 1u ||
+        cfg.freq_hz > 40000u || cfg.duty_bits < 1u || cfg.duty_bits > 14u) {
+        return JS_ThrowRangeError(ctx, "invalid ledc.timer config");
+    }
+    bool ok = ec->opts.ledc_timer ? ec->opts.ledc_timer(&cfg, ec->opts.user) : false;
+    return JS_NewBool(ctx, ok ? 1 : 0);
+}
+
+static JSValue js_ledc_channel(JSContext *ctx, JSValueConst this_val, int argc,
+                               JSValueConst *argv) {
+    (void)this_val;
+    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
+    if (argc < 1 || !JS_IsObject(argv[0])) {
+        return JS_ThrowTypeError(ctx, "ledc.channel({ id, timer, pin, duty }) expected");
+    }
+    cp_ledc_ch_cfg_t cfg = {
+        .id = get_opt_int(ctx, argv[0], "id", 0),
+        .timer = get_opt_int(ctx, argv[0], "timer", 0),
+        .pin = get_opt_int(ctx, argv[0], "pin", -1),
+        .duty = (uint32_t)get_opt_int(ctx, argv[0], "duty", 0),
+    };
+    if (cfg.id < 0 || cfg.id >= (int)CP_QJS_LEDC_MAX_CHANNELS || cfg.timer < 0 ||
+        cfg.timer >= (int)CP_QJS_LEDC_MAX_TIMERS || cfg.pin < 0 || cfg.pin > 48) {
+        return JS_ThrowRangeError(ctx, "invalid ledc.channel config");
+    }
+    cp_pin_kind_t kind = cp_qjs_is_internal_pin(cfg.pin) ? CP_PIN_INTERNAL : CP_PIN_EXT;
+    if (!check_and_record_pin(ec, kind, CP_PIN_OP_WRITE)) {
+        return JS_ThrowTypeError(ctx, "EACCES: GPIO%d ledc.channel blocked by guard", cfg.pin);
+    }
+    bool ok = ec->opts.ledc_channel ? ec->opts.ledc_channel(&cfg, ec->opts.user) : false;
+    if (ok) {
+        ec->ledc_ch_pin[cfg.id] = cfg.pin;
+    }
+    return JS_NewBool(ctx, ok ? 1 : 0);
+}
+
+static JSValue js_ledc_set_duty(JSContext *ctx, JSValueConst this_val, int argc,
+                                JSValueConst *argv) {
+    (void)this_val;
+    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
+    int32_t ch = -1;
+    int32_t duty = 0;
+    if (argc < 2 || JS_ToInt32(ctx, &ch, argv[0]) != 0 || JS_ToInt32(ctx, &duty, argv[1]) != 0 ||
+        ch < 0 || ch >= (int)CP_QJS_LEDC_MAX_CHANNELS || duty < 0) {
+        return JS_ThrowRangeError(ctx, "invalid ledc.setDuty(ch, duty)");
+    }
+    int pin = ec->ledc_ch_pin[ch];
+    if (pin < 0) {
+        return JS_ThrowTypeError(ctx, "ledc channel %d not configured", (int)ch);
+    }
+    cp_pin_kind_t kind = cp_qjs_is_internal_pin(pin) ? CP_PIN_INTERNAL : CP_PIN_EXT;
+    if (!check_and_record_pin(ec, kind, CP_PIN_OP_WRITE)) {
+        return JS_ThrowTypeError(ctx, "EACCES: ledc.setDuty blocked by guard");
+    }
+    bool ok = ec->opts.ledc_set_duty
+                  ? ec->opts.ledc_set_duty((int)ch, (uint32_t)duty, ec->opts.user)
+                  : false;
+    return JS_NewBool(ctx, ok ? 1 : 0);
+}
+
+static JSValue js_ledc_get_duty(JSContext *ctx, JSValueConst this_val, int argc,
+                                JSValueConst *argv) {
+    (void)this_val;
+    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
+    int32_t ch = -1;
+    if (argc < 1 || JS_ToInt32(ctx, &ch, argv[0]) != 0 || ch < 0 ||
+        ch >= (int)CP_QJS_LEDC_MAX_CHANNELS) {
+        return JS_ThrowRangeError(ctx, "invalid ledc channel");
+    }
+    uint32_t d = ec->opts.ledc_get_duty ? ec->opts.ledc_get_duty((int)ch, ec->opts.user) : 0u;
+    return JS_NewUint32(ctx, d);
+}
+
+static JSValue js_ledc_stop(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
+    int32_t ch = -1;
+    int32_t idle = 0;
+    if (argc < 1 || JS_ToInt32(ctx, &ch, argv[0]) != 0 || ch < 0 ||
+        ch >= (int)CP_QJS_LEDC_MAX_CHANNELS) {
+        return JS_ThrowRangeError(ctx, "invalid ledc channel");
+    }
+    if (argc >= 2) {
+        JS_ToInt32(ctx, &idle, argv[1]);
+    }
+    int pin = ec->ledc_ch_pin[ch];
+    if (pin >= 0) {
+        cp_pin_kind_t kind = cp_qjs_is_internal_pin(pin) ? CP_PIN_INTERNAL : CP_PIN_EXT;
+        if (!check_and_record_pin(ec, kind, CP_PIN_OP_WRITE)) {
+            return JS_ThrowTypeError(ctx, "EACCES: ledc.stop blocked by guard");
+        }
+    }
+    bool ok = ec->opts.ledc_stop ? ec->opts.ledc_stop((int)ch, idle ? 1 : 0, ec->opts.user) : false;
+    return JS_NewBool(ctx, ok ? 1 : 0);
+}
+
+/* ---------- i2c.* (driver/i2c_master) ---------- */
+
+static JSValue js_i2c_bus_probe(JSContext *ctx, JSValueConst this_val, int argc,
+                                JSValueConst *argv) {
+    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
+    int port = get_opt_int(ctx, this_val, "port", 0);
+    int32_t addr = 0;
+    if (argc < 1 || JS_ToInt32(ctx, &addr, argv[0]) != 0 || addr < 0x08 || addr > 0x77) {
+        return JS_ThrowRangeError(ctx, "invalid I2C address[0x08..0x77]");
+    }
+    if (!check_and_record_pin(ec, CP_PIN_EXT, CP_PIN_OP_READ)) {
+        return JS_ThrowTypeError(ctx, "EACCES: i2c.probe blocked by guard");
+    }
+    bool found =
+        ec->opts.i2c_probe ? ec->opts.i2c_probe(port, (uint8_t)addr, ec->opts.user) : false;
+    return JS_NewBool(ctx, found ? 1 : 0);
+}
+
+static JSValue js_i2c_bus_scan(JSContext *ctx, JSValueConst this_val, int argc,
+                               JSValueConst *argv) {
+    (void)argc;
+    (void)argv;
+    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
+    int port = get_opt_int(ctx, this_val, "port", 0);
     if (!check_and_record_pin(ec, CP_PIN_EXT, CP_PIN_OP_READ)) {
         return JS_ThrowTypeError(ctx, "EACCES: i2c.scan blocked by guard");
     }
-    uint8_t addrs[16];
-    size_t n =
-        ec->opts.i2c_scan ? ec->opts.i2c_scan((int)bus, addrs, sizeof(addrs), ec->opts.user) : 0u;
     JSValue arr = JS_NewArray(ctx);
-    for (size_t i = 0; i < n; i++) {
-        JS_SetPropertyUint32(ctx, arr, (uint32_t)i, JS_NewInt32(ctx, (int)addrs[i]));
+    uint32_t idx = 0u;
+    for (uint8_t a = 0x08u; a <= 0x77u; a++) {
+        if (ec->opts.i2c_probe && ec->opts.i2c_probe(port, a, ec->opts.user)) {
+            JS_SetPropertyUint32(ctx, arr, idx++, JS_NewInt32(ctx, (int)a));
+        }
     }
     return arr;
 }
 
-static JSValue js_i2c_read(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    (void)this_val;
+static JSValue js_i2c_bus_tx(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
+    int port = get_opt_int(ctx, this_val, "port", 0);
     int32_t addr = 0;
-    int32_t reg = 0;
+    if (argc < 2 || JS_ToInt32(ctx, &addr, argv[0]) != 0 || addr < 0x08 || addr > 0x77) {
+        return JS_ThrowRangeError(ctx, "invalid bus.tx(addr, bytes)");
+    }
+    uint8_t buf[CP_QJS_I2C_MAX_XFER];
+    int n = extract_bytes(ctx, argv[1], buf, sizeof(buf));
+    if (n <= 0) {
+        return JS_ThrowRangeError(ctx, "bus.tx bytes must be byte, Array, or Uint8Array[1..64]");
+    }
+    if (!check_and_record_pin(ec, CP_PIN_EXT, CP_PIN_OP_WRITE)) {
+        return JS_ThrowTypeError(ctx, "EACCES: i2c.tx blocked by guard");
+    }
+    bool ok = ec->opts.i2c_tx ? ec->opts.i2c_tx(port, (uint8_t)addr, buf, (size_t)n, ec->opts.user)
+                              : false;
+    return JS_NewBool(ctx, ok ? 1 : 0);
+}
+
+static JSValue js_i2c_bus_rx(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
+    int port = get_opt_int(ctx, this_val, "port", 0);
+    int32_t addr = 0;
     int32_t len = 0;
-    if (argc < 3 || JS_ToInt32(ctx, &addr, argv[0]) != 0 || JS_ToInt32(ctx, &reg, argv[1]) != 0 ||
-        JS_ToInt32(ctx, &len, argv[2]) != 0 || addr < 0x08 || addr > 0x77 || reg < 0 ||
-        reg > 0xFF || len < 1 || (size_t)len > CP_QJS_I2C_MAX_XFER) {
-        return JS_ThrowRangeError(ctx, "invalid i2c.read(addr, reg, len[1..64])");
+    if (argc < 2 || JS_ToInt32(ctx, &addr, argv[0]) != 0 || JS_ToInt32(ctx, &len, argv[1]) != 0 ||
+        addr < 0x08 || addr > 0x77 || len < 1 || (size_t)len > CP_QJS_I2C_MAX_XFER) {
+        return JS_ThrowRangeError(ctx, "invalid bus.rx(addr, len[1..64])");
     }
     if (!check_and_record_pin(ec, CP_PIN_EXT, CP_PIN_OP_READ)) {
-        return JS_ThrowTypeError(ctx, "EACCES: i2c.read blocked by guard");
+        return JS_ThrowTypeError(ctx, "EACCES: i2c.rx blocked by guard");
     }
     uint8_t buf[CP_QJS_I2C_MAX_XFER];
     memset(buf, 0, sizeof(buf));
-    int got = ec->opts.i2c_read
-                  ? ec->opts.i2c_read((uint8_t)addr, (uint8_t)reg, buf, (size_t)len, ec->opts.user)
+    int got = ec->opts.i2c_rx
+                  ? ec->opts.i2c_rx(port, (uint8_t)addr, buf, (size_t)len, ec->opts.user)
                   : -1;
     if (got < 0) {
-        return JS_ThrowInternalError(ctx, "i2c.read I/O error");
+        return JS_ThrowInternalError(ctx, "i2c.rx I/O error");
     }
     return JS_NewUint8ArrayCopy(ctx, buf, (size_t)got);
 }
 
-static JSValue js_i2c_write(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+static JSValue js_i2c_bus_txrx(JSContext *ctx, JSValueConst this_val, int argc,
+                               JSValueConst *argv) {
+    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
+    int port = get_opt_int(ctx, this_val, "port", 0);
+    int32_t addr = 0;
+    int32_t rx_len = 0;
+    if (argc < 3 || JS_ToInt32(ctx, &addr, argv[0]) != 0 ||
+        JS_ToInt32(ctx, &rx_len, argv[2]) != 0 || addr < 0x08 || addr > 0x77 || rx_len < 1 ||
+        (size_t)rx_len > CP_QJS_I2C_MAX_XFER) {
+        return JS_ThrowRangeError(ctx, "invalid bus.txrx(addr, txBytes, rxLen[1..64])");
+    }
+    uint8_t tx[CP_QJS_I2C_MAX_XFER];
+    int tx_n = extract_bytes(ctx, argv[1], tx, sizeof(tx));
+    if (tx_n <= 0) {
+        return JS_ThrowRangeError(ctx, "invalid txBytes");
+    }
+    if (!check_and_record_pin(ec, CP_PIN_EXT, CP_PIN_OP_READ)) {
+        return JS_ThrowTypeError(ctx, "EACCES: i2c.txrx blocked by guard");
+    }
+    uint8_t rx[CP_QJS_I2C_MAX_XFER];
+    memset(rx, 0, sizeof(rx));
+    int got = ec->opts.i2c_txrx ? ec->opts.i2c_txrx(port, (uint8_t)addr, tx, (size_t)tx_n, rx,
+                                                    (size_t)rx_len, ec->opts.user)
+                                : -1;
+    if (got < 0) {
+        return JS_ThrowInternalError(ctx, "i2c.txrx I/O error");
+    }
+    return JS_NewUint8ArrayCopy(ctx, rx, (size_t)got);
+}
+
+static JSValue js_i2c_bus(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     (void)this_val;
     cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
-    int32_t addr = 0;
-    int32_t reg = 0;
-    if (argc < 3 || JS_ToInt32(ctx, &addr, argv[0]) != 0 || JS_ToInt32(ctx, &reg, argv[1]) != 0 ||
-        addr < 0x08 || addr > 0x77 || reg < 0 || reg > 0xFF) {
-        return JS_ThrowRangeError(ctx, "invalid i2c.write(addr, reg, bytes)");
+    cp_i2c_bus_cfg_t cfg = {.port = 0, .sda_pin = 2, .scl_pin = 1, .clk_hz = 400000u};
+    if (argc >= 1 && JS_IsObject(argv[0])) {
+        cfg.port = get_opt_int(ctx, argv[0], "port", 0);
+        cfg.sda_pin = get_opt_int(ctx, argv[0], "sda", 2);
+        cfg.scl_pin = get_opt_int(ctx, argv[0], "scl", 1);
+        cfg.clk_hz = (uint32_t)get_opt_int(ctx, argv[0], "hz", 400000);
     }
-    uint8_t buf[CP_QJS_I2C_MAX_XFER];
-    size_t len = 0u;
-    if (JS_IsNumber(argv[2])) {
-        int32_t b = 0;
-        if (JS_ToInt32(ctx, &b, argv[2]) != 0) {
-            return JS_ThrowRangeError(ctx, "invalid byte");
-        }
-        buf[0] = (uint8_t)(b & 0xFF);
-        len = 1u;
-    } else if (JS_IsArray(argv[2])) {
-        JSValue lv = JS_GetPropertyStr(ctx, argv[2], "length");
-        int32_t alen = 0;
-        JS_ToInt32(ctx, &alen, lv);
-        JS_FreeValue(ctx, lv);
-        if (alen < 1 || (size_t)alen > CP_QJS_I2C_MAX_XFER) {
-            return JS_ThrowRangeError(ctx, "i2c.write byte array length must be 1..64");
-        }
-        for (int32_t i = 0; i < alen; i++) {
-            JSValue el = JS_GetPropertyUint32(ctx, argv[2], (uint32_t)i);
-            int32_t b = 0;
-            JS_ToInt32(ctx, &b, el);
-            JS_FreeValue(ctx, el);
-            buf[i] = (uint8_t)(b & 0xFF);
-        }
-        len = (size_t)alen;
-    } else {
-        return JS_ThrowTypeError(ctx, "i2c.write expects byte or byte array");
+    if (cfg.port < 0 || cfg.port > 1 || cfg.sda_pin < 0 || cfg.sda_pin > 48 || cfg.scl_pin < 0 ||
+        cfg.scl_pin > 48 || cfg.sda_pin == cfg.scl_pin) {
+        return JS_ThrowRangeError(ctx, "invalid i2c.bus({ port, sda, scl, hz })");
     }
+    /* Guard BOTH SDA and SCL pins against internal bus collision */
+    cp_pin_kind_t k_sda = cp_qjs_is_internal_pin(cfg.sda_pin) ? CP_PIN_INTERNAL : CP_PIN_EXT;
+    cp_pin_kind_t k_scl = cp_qjs_is_internal_pin(cfg.scl_pin) ? CP_PIN_INTERNAL : CP_PIN_EXT;
+    if (!check_and_record_pin(ec, k_sda, CP_PIN_OP_READ) ||
+        !check_and_record_pin(ec, k_scl, CP_PIN_OP_READ)) {
+        return JS_ThrowTypeError(ctx, "EACCES: i2c.bus pins (%d,%d) blocked by guard", cfg.sda_pin,
+                                 cfg.scl_pin);
+    }
+    if (ec->opts.i2c_bus_init && !ec->opts.i2c_bus_init(&cfg, ec->opts.user)) {
+        return JS_ThrowInternalError(ctx, "i2c_new_master_bus failed");
+    }
+    ec->i2c_bus_ready[cfg.port] = true;
 
-    if (!check_and_record_pin(ec, CP_PIN_EXT, CP_PIN_OP_WRITE)) {
-        return JS_ThrowTypeError(ctx, "EACCES: i2c.write blocked by guard");
-    }
-    bool ok = ec->opts.i2c_write
-                  ? ec->opts.i2c_write((uint8_t)addr, (uint8_t)reg, buf, len, ec->opts.user)
-                  : false;
-    return JS_NewBool(ctx, ok ? 1 : 0);
+    JSValue bus = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, bus, "port", JS_NewInt32(ctx, cfg.port));
+    JS_SetPropertyStr(ctx, bus, "sda", JS_NewInt32(ctx, cfg.sda_pin));
+    JS_SetPropertyStr(ctx, bus, "scl", JS_NewInt32(ctx, cfg.scl_pin));
+    JS_SetPropertyStr(ctx, bus, "hz", JS_NewUint32(ctx, cfg.clk_hz));
+    JS_SetPropertyStr(ctx, bus, "probe", JS_NewCFunction(ctx, js_i2c_bus_probe, "probe", 1));
+    JS_SetPropertyStr(ctx, bus, "scan", JS_NewCFunction(ctx, js_i2c_bus_scan, "scan", 0));
+    JS_SetPropertyStr(ctx, bus, "tx", JS_NewCFunction(ctx, js_i2c_bus_tx, "tx", 2));
+    JS_SetPropertyStr(ctx, bus, "rx", JS_NewCFunction(ctx, js_i2c_bus_rx, "rx", 2));
+    JS_SetPropertyStr(ctx, bus, "txrx", JS_NewCFunction(ctx, js_i2c_bus_txrx, "txrx", 3));
+    return bus;
 }
+
+/* ---------- adc.* (esp_adc/adc_oneshot) ---------- */
+
+static JSValue js_adc_read_mv(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
+    int32_t pin = -1;
+    if (argc < 1 || JS_ToInt32(ctx, &pin, argv[0]) != 0 || pin < 0 || pin > 48) {
+        return JS_ThrowRangeError(ctx, "invalid ADC pin");
+    }
+    int atten = 12;
+    if (argc >= 2 && JS_IsObject(argv[1])) {
+        atten = get_opt_int(ctx, argv[1], "atten", 12);
+    }
+    if (atten != 0 && atten != 2 && atten != 6 && atten != 12) {
+        return JS_ThrowRangeError(ctx, "atten must be 0|2|6|12 dB");
+    }
+    cp_pin_kind_t kind = cp_qjs_is_internal_pin((int)pin) ? CP_PIN_INTERNAL : CP_PIN_EXT;
+    if (!check_and_record_pin(ec, kind, CP_PIN_OP_READ)) {
+        return JS_ThrowTypeError(ctx, "EACCES: ADC GPIO%d read blocked by guard", (int)pin);
+    }
+    int mv = ec->opts.adc_read_mv ? ec->opts.adc_read_mv((int)pin, atten, ec->opts.user) : 0;
+    return JS_NewInt32(ctx, mv);
+}
+
+/* Async helpers built cleanly on top of the ESP-IDF primitives + Promise/timers */
+static const char ASYNC_HELPERS_JS[] =
+    "gpio.waitEdge = async (pin, edge = 'rising', timeoutMs = 500) => {"
+    "  let prev = gpio.get(pin);"
+    "  const end = esp.uptimeUs() + timeoutMs * 1000;"
+    "  while (esp.uptimeUs() < end) {"
+    "    await sleep(5);"
+    "    const cur = gpio.get(pin);"
+    "    if (cur !== prev) {"
+    "      if (edge === 'any' || (edge === 'rising' && cur === 1) || (edge === 'falling' && cur "
+    "=== 0)) return true;"
+    "      prev = cur;"
+    "    }"
+    "  }"
+    "  return false;"
+    "};"
+    "ledc.fade = async (ch, targetDuty, timeMs = 200) => {"
+    "  const start = ledc.getDuty(ch);"
+    "  const steps = Math.max(1, Math.round(timeMs / 20));"
+    "  const dt = Math.max(1, Math.round(timeMs / steps));"
+    "  for (let i = 1; i <= steps; i++) {"
+    "    ledc.setDuty(ch, Math.round(start + (targetDuty - start) * (i / steps)));"
+    "    if (i < steps) await sleep(dt);"
+    "  }"
+    "  return true;"
+    "};";
 
 static void install_sandbox_globals(JSContext *ctx) {
     JSValue global = JS_GetGlobalObject(ctx);
@@ -663,34 +866,47 @@ static void install_sandbox_globals(JSContext *ctx) {
     JS_SetPropertyStr(ctx, console_obj, "log", JS_NewCFunction(ctx, js_print, "log", 1));
     JS_SetPropertyStr(ctx, global, "console", console_obj);
 
-    JSValue sys_obj = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, sys_obj, "info", JS_NewCFunction(ctx, js_sys_info, "info", 0));
-    JS_SetPropertyStr(ctx, sys_obj, "pins", JS_NewCFunction(ctx, js_sys_pins, "pins", 0));
-    JS_SetPropertyStr(ctx, sys_obj, "battery", JS_NewCFunction(ctx, js_sys_battery, "battery", 0));
-    JS_SetPropertyStr(ctx, global, "sys", sys_obj);
+    JSValue esp_obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, esp_obj, "info", JS_NewCFunction(ctx, js_esp_info, "info", 0));
+    JS_SetPropertyStr(ctx, esp_obj, "heap", JS_NewCFunction(ctx, js_esp_heap, "heap", 0));
+    JS_SetPropertyStr(ctx, esp_obj, "uptimeUs",
+                      JS_NewCFunction(ctx, js_esp_uptime_us, "uptimeUs", 0));
+    JS_SetPropertyStr(ctx, esp_obj, "pins", JS_NewCFunction(ctx, js_esp_pins, "pins", 0));
+    JS_SetPropertyStr(ctx, esp_obj, "battery", JS_NewCFunction(ctx, js_esp_battery, "battery", 0));
+    JS_SetPropertyStr(ctx, global, "esp", esp_obj);
 
     JSValue gpio_obj = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, gpio_obj, "mode", JS_NewCFunction(ctx, js_gpio_mode, "mode", 2));
-    JS_SetPropertyStr(ctx, gpio_obj, "read", JS_NewCFunction(ctx, js_gpio_read, "read", 1));
-    JS_SetPropertyStr(ctx, gpio_obj, "write", JS_NewCFunction(ctx, js_gpio_write, "write", 2));
-    JS_SetPropertyStr(ctx, gpio_obj, "toggle", JS_NewCFunction(ctx, js_gpio_toggle, "toggle", 1));
-    JS_SetPropertyStr(ctx, gpio_obj, "analogRead",
-                      JS_NewCFunction(ctx, js_gpio_analog_read, "analogRead", 1));
-    JS_SetPropertyStr(ctx, gpio_obj, "pwm", JS_NewCFunction(ctx, js_gpio_pwm, "pwm", 3));
-    JS_SetPropertyStr(ctx, gpio_obj, "pwmUs", JS_NewCFunction(ctx, js_gpio_pwm_us, "pwmUs", 3));
-    JS_SetPropertyStr(ctx, gpio_obj, "pulseIn",
-                      JS_NewCFunction(ctx, js_gpio_pulse_in, "pulseIn", 3));
+    JS_SetPropertyStr(ctx, gpio_obj, "config", JS_NewCFunction(ctx, js_gpio_config, "config", 1));
+    JS_SetPropertyStr(ctx, gpio_obj, "get", JS_NewCFunction(ctx, js_gpio_get, "get", 1));
+    JS_SetPropertyStr(ctx, gpio_obj, "set", JS_NewCFunction(ctx, js_gpio_set, "set", 2));
     JS_SetPropertyStr(ctx, gpio_obj, "isReserved",
                       JS_NewCFunction(ctx, js_gpio_is_reserved, "isReserved", 1));
     JS_SetPropertyStr(ctx, global, "gpio", gpio_obj);
 
+    JSValue ledc_obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, ledc_obj, "timer", JS_NewCFunction(ctx, js_ledc_timer, "timer", 1));
+    JS_SetPropertyStr(ctx, ledc_obj, "channel",
+                      JS_NewCFunction(ctx, js_ledc_channel, "channel", 1));
+    JS_SetPropertyStr(ctx, ledc_obj, "setDuty",
+                      JS_NewCFunction(ctx, js_ledc_set_duty, "setDuty", 2));
+    JS_SetPropertyStr(ctx, ledc_obj, "getDuty",
+                      JS_NewCFunction(ctx, js_ledc_get_duty, "getDuty", 1));
+    JS_SetPropertyStr(ctx, ledc_obj, "stop", JS_NewCFunction(ctx, js_ledc_stop, "stop", 2));
+    JS_SetPropertyStr(ctx, global, "ledc", ledc_obj);
+
     JSValue i2c_obj = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, i2c_obj, "scan", JS_NewCFunction(ctx, js_i2c_scan, "scan", 1));
-    JS_SetPropertyStr(ctx, i2c_obj, "read", JS_NewCFunction(ctx, js_i2c_read, "read", 3));
-    JS_SetPropertyStr(ctx, i2c_obj, "write", JS_NewCFunction(ctx, js_i2c_write, "write", 3));
+    JS_SetPropertyStr(ctx, i2c_obj, "bus", JS_NewCFunction(ctx, js_i2c_bus, "bus", 1));
     JS_SetPropertyStr(ctx, global, "i2c", i2c_obj);
 
+    JSValue adc_obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, adc_obj, "readMv", JS_NewCFunction(ctx, js_adc_read_mv, "readMv", 2));
+    JS_SetPropertyStr(ctx, global, "adc", adc_obj);
+
     JS_FreeValue(ctx, global);
+
+    JSValue hv =
+        JS_Eval(ctx, ASYNC_HELPERS_JS, strlen(ASYNC_HELPERS_JS), "<cp_qjs>", JS_EVAL_TYPE_GLOBAL);
+    JS_FreeValue(ctx, hv);
 }
 
 static void copy_js_value_str(JSContext *ctx, JSValueConst val, char *dst, size_t dst_size) {
@@ -725,6 +941,9 @@ bool cp_qjs_eval_cells(cp_world_t *world, cp_qjs_owner_t owner, const char *cons
     memset(&ec, 0, sizeof(ec));
     ec.world = world;
     ec.out = out;
+    for (size_t c = 0; c < CP_QJS_LEDC_MAX_CHANNELS; c++) {
+        ec.ledc_ch_pin[c] = -1;
+    }
     if (opts) {
         ec.opts = *opts;
     }

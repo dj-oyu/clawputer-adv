@@ -67,7 +67,7 @@ static void test_edit_code_cell_and_exception_output(void) {
     CHECK(strcmp(note.cells[2].output, "2.50V") == 0, "cell 2 reflects edited cell 1");
 
     /* Add a cell that tries to write protected LCD pin 37 */
-    int idx = cp_note_add_cell(&note, &w, "= gpio.write(37, 1)");
+    int idx = cp_note_add_cell(&note, &w, "= gpio.set(37, 1)");
     CHECK(idx == 3, "added cell 3");
     CHECK(!cp_note_eval_cell(&note, &w, 3, false, NULL, NULL), "LCD pin 37 write fails");
     CHECK(note.cells[3].has_output && note.cells[3].output_is_error, "error output captured");
