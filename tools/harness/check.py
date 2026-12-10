@@ -82,10 +82,10 @@ def check_format() -> list[str]:
         return errors
     files = [
         str(p)
-        for base in (CORE_DIR, TEST_DIR)
+        for base in (ROOT / "components", ROOT / "main", TEST_DIR)
         if base.exists()
         for p in sorted(base.rglob("*"))
-        if p.suffix in {".c", ".h"}
+        if p.suffix in {".c", ".h"} and "upstream" not in p.parts
     ]
     if not files:
         return errors

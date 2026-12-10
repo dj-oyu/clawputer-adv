@@ -1,4 +1,6 @@
 #include "cp_core.h"
+#include "cp_note.h"
+#include "cp_qjs.h"
 
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
@@ -81,21 +83,21 @@ static void emit_state(const char *tag, bool applied, const cp_world_t *w) {
     size_t free_b = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     size_t largest_b = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     char out[512];
-    int len = snprintf(
-        out, sizeof(out),
-        "CPJSON:{\"tag\":\"%s\",\"applied\":%s,\"safety\":%s,"
-        "\"heap_free\":%u,\"heap_largest\":%u,\"model_dram_kb\":%d,"
-        "\"screen\":\"%s\",\"ext_lcd\":%s,\"scene\":\"%s\","
-        "\"wifi_on\":%s,\"music\":\"%s\",\"music_hud\":%s,"
-        "\"guard\":\"%s\",\"endpoints\":%d,\"active_ep\":%d,"
-        "\"note_cells\":%d,\"note_cursor\":%d,\"probes\":%d,"
-        "\"tls\":%s,\"qjs\":%d,\"pin_blocked\":%d}\n",
-        tag, applied ? "true" : "false", cp_safety_ok(w) ? "true" : "false", (unsigned)free_b,
-        (unsigned)largest_b, cp_dram_used_kb(w), screen_name(w->screen),
-        w->ext_lcd ? "true" : "false", scene_name(w->scene), w->wifi_on ? "true" : "false",
-        music_name(w->music), w->music_hud ? "true" : "false", guard_name(w->guard),
-        w->endpoints_count, w->active_endpoint, w->note_cells, w->note_cursor, w->probes_active,
-        w->tls_active ? "true" : "false", (int)w->qjs, w->pin_blocked_count);
+    int len = snprintf(out, sizeof(out),
+                       "CPJSON:{\"tag\":\"%s\",\"applied\":%s,\"safety\":%s,"
+                       "\"heap_free\":%u,\"heap_largest\":%u,\"model_dram_kb\":%d,"
+                       "\"screen\":\"%s\",\"ext_lcd\":%s,\"scene\":\"%s\","
+                       "\"wifi_on\":%s,\"music\":\"%s\",\"music_hud\":%s,"
+                       "\"guard\":\"%s\",\"endpoints\":%d,\"active_ep\":%d,"
+                       "\"note_cells\":%d,\"note_cursor\":%d,\"probes\":%d,"
+                       "\"tls\":%s,\"qjs\":%d,\"pin_blocked\":%d}\n",
+                       tag, applied ? "true" : "false", cp_safety_ok(w) ? "true" : "false",
+                       (unsigned)free_b, (unsigned)largest_b, cp_dram_used_kb(w),
+                       screen_name(w->screen), w->ext_lcd ? "true" : "false", scene_name(w->scene),
+                       w->wifi_on ? "true" : "false", music_name(w->music),
+                       w->music_hud ? "true" : "false", guard_name(w->guard), w->endpoints_count,
+                       w->active_endpoint, w->note_cells, w->note_cursor, w->probes_active,
+                       w->tls_active ? "true" : "false", (int)w->qjs, w->pin_blocked_count);
     if (len > 0) {
         printf("%s", out);
         fflush(stdout);
@@ -139,6 +141,64 @@ static const ev_map_t EV_MAP[] = {
     {"ATTEMPT_PIN", CP_EV_ATTEMPT_PIN},
 };
 
+static cp_note_t g_note;
+
+static void json_escape(const char *src, char *dst, size_t dst_size) {
+    if (dst_size == 0u) {
+        return;
+    }
+    size_t j = 0u;
+    for (size_t i = 0u; src && src[i] != '\0' && j + 2u < dst_size; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '"' || c == '\\') {
+            if (j + 2u >= dst_size) {
+                break;
+            }
+            dst[j++] = '\\';
+            dst[j++] = (char)c;
+        } else if (c == '\n') {
+            if (j + 2u >= dst_size) {
+                break;
+            }
+            dst[j++] = '\\';
+            dst[j++] = 'n';
+        } else if (c == '\r' || c == '\t') {
+            dst[j++] = ' ';
+        } else if (c >= 0x20u) {
+            dst[j++] = (char)c;
+        }
+    }
+    dst[j] = '\0';
+}
+
+static void emit_note_eval(int cell_idx, bool ok, const cp_qjs_result_t *res, const cp_note_t *note,
+                           const cp_world_t *w) {
+    size_t free_b = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t largest_b = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    char esc_out[384];
+    const char *raw = (cell_idx >= 0 && cell_idx < note->count && note->cells[cell_idx].has_output)
+                          ? note->cells[cell_idx].output
+                          : (res ? res->error : "");
+    json_escape(raw, esc_out, sizeof(esc_out));
+    char out[768];
+    int len =
+        snprintf(out, sizeof(out),
+                 "CPJSON:{\"tag\":\"NOTE_EVAL\",\"applied\":%s,\"ok\":%s,\"safety\":%s,"
+                 "\"cell\":%d,\"is_error\":%s,\"elapsed_ms\":%u,\"qjs_mem\":%u,"
+                 "\"output\":\"%s\",\"heap_free\":%u,\"heap_largest\":%u,"
+                 "\"model_dram_kb\":%d,\"screen\":\"%s\",\"note_cells\":%d,\"note_cursor\":%d,"
+                 "\"pin_blocked\":%d}\n",
+                 (res && !res->rejected_by_core) ? "true" : "false", ok ? "true" : "false",
+                 cp_safety_ok(w) ? "true" : "false", cell_idx, ok ? "false" : "true",
+                 res ? (unsigned)res->elapsed_ms : 0u, res ? (unsigned)res->mem_used_bytes : 0u,
+                 esc_out, (unsigned)free_b, (unsigned)largest_b, cp_dram_used_kb(w),
+                 screen_name(w->screen), w->note_cells, w->note_cursor, w->pin_blocked_count);
+    if (len > 0) {
+        printf("%s", out);
+        fflush(stdout);
+    }
+}
+
 static void handle_line(cp_world_t *w, char *line) {
     char cmd[32] = {0};
     int a0 = 0;
@@ -153,7 +213,39 @@ static void handle_line(cp_world_t *w, char *line) {
     }
     if (strcmp(cmd, "RESET") == 0) {
         cp_init(w);
+        cp_note_init(&g_note);
         emit_state("reset", true, w);
+        return;
+    }
+    if (strcmp(cmd, "NOTE_SET") == 0 && n >= 2) {
+        /* Format: NOTE_SET <idx> <source text...> */
+        char *p = line;
+        while (*p && *p != ' ') {
+            p++;
+        }
+        while (*p == ' ') {
+            p++;
+        }
+        while (*p && *p != ' ') {
+            p++;
+        }
+        if (*p == ' ') {
+            p++;
+        }
+        while (g_note.count <= a0 && g_note.count < CP_NOTE_MAX_CELLS) {
+            if (cp_note_add_cell(&g_note, w, "") < 0) {
+                break;
+            }
+        }
+        bool ok = cp_note_set_cell(&g_note, a0, p);
+        emit_state("NOTE_SET", ok, w);
+        return;
+    }
+    if (strcmp(cmd, "NOTE_EVAL") == 0 && n >= 2) {
+        cp_qjs_result_t res;
+        memset(&res, 0, sizeof(res));
+        bool ok = cp_note_eval_cell(&g_note, w, a0, (n >= 3 && a1 != 0), NULL, &res);
+        emit_note_eval(a0, ok, &res, &g_note, w);
         return;
     }
     for (size_t i = 0; i < sizeof(EV_MAP) / sizeof(EV_MAP[0]); i++) {
@@ -173,9 +265,10 @@ void app_main(void) {
 
     cp_world_t world;
     cp_init(&world);
+    cp_note_init(&g_note);
     emit_state("ready", true, &world);
 
-    char buf[128];
+    char buf[512];
     size_t pos = 0;
     while (1) {
         uint8_t ch = 0;

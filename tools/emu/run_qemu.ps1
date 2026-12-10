@@ -11,11 +11,14 @@ $build = "$root\build_qemu"
 
 Write-Host "=== 1. Build clawputer-adv for ESP32-S3 (8MB, NO PSRAM) ==="
 idf.py -C $root -B $build -D SDKCONFIG="$build\sdkconfig" -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.qemu" build
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "=== 2. Pack 8MB QEMU Flash Image ==="
 Push-Location $build
 python -m esptool --chip esp32s3 merge-bin --pad-to-size 8MB -o qemu_flash.bin "@flash_args"
+$esptoolRc = $LASTEXITCODE
 Pop-Location
+if ($esptoolRc -ne 0) { exit $esptoolRc }
 
 if ($BuildOnly) {
     Write-Host "[ok] Built $build\qemu_flash.bin"

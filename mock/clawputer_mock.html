@@ -1139,6 +1139,16 @@
 
         os.qjsRunning = true;
         updateDramUI();
+        if (emu.connected) {
+          for (let i = 0; i <= os.noteCell; i++) {
+            const c = n.cells[i];
+            const src = c.kind === 'code'
+              ? '= ' + c.lines.map(l => l.replace(/^\s*=\s?/, '')).join('; ')
+              : c.lines.join(' ');
+            emuSend(`NOTE_SET ${i} ${src}`);
+          }
+          emuSend(`NOTE_EVAL ${os.noteCell} ${advance ? 1 : 0}`);
+        }
         const t0 = performance.now();
         // Support multi-line JS where the last line is the returned expression
         const body = codeLines.length === 1
@@ -1715,11 +1725,24 @@
         emu.heapLargest = msg.heap_largest;
         emu.modelDramKb = msg.model_dram_kb;
         emu.safety = msg.safety;
-        addLog(
-          'EMU',
-          `${msg.tag} applied=${msg.applied} screen=${msg.screen} safety=${msg.safety} free=${Math.round(msg.heap_free / 1024)}K`,
-          msg.applied ? 'log-ok' : 'log-warn'
-        );
+        if (msg.tag === 'NOTE_EVAL') {
+          const n = getActiveNote();
+          if (n && msg.cell >= 0 && msg.cell < n.cells.length) {
+            n.cells[msg.cell].output = msg.is_error ? `ERR: ${msg.output}` : msg.output;
+            n.cells[msg.cell].isErr = !!msg.is_error;
+          }
+          addLog(
+            'QJS',
+            `[ESP32-S3 QEMU] cell #${msg.cell + 1} (${msg.elapsed_ms}ms, ${Math.round((msg.qjs_mem || 0) / 1024)}K VM): => ${msg.output}`,
+            msg.ok ? 'log-ok' : 'log-err'
+          );
+        } else {
+          addLog(
+            'EMU',
+            `${msg.tag} applied=${msg.applied} screen=${msg.screen} safety=${msg.safety} free=${Math.round(msg.heap_free / 1024)}K`,
+            msg.applied ? 'log-ok' : 'log-warn'
+          );
+        }
         updateDramUI();
       } catch (_) {}
     };
