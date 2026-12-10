@@ -1,0 +1,1723 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>CLAWPUTER-ADV — Interactive OS Mock (240×135)</title>
+<style>
+  :root {
+    --bg: #0c0e14;
+    --panel: #151924;
+    --panel2: #1c2231;
+    --border: #2a3348;
+    --text: #e6ecff;
+    --muted: #8b97b5;
+    --accent: #5ce1e6;
+    --accent2: #ff7eb6;
+    --warn: #ffb84d;
+    --danger: #ff5c7a;
+    --ok: #5ef29d;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: radial-gradient(circle at 20% 10%, #171e30 0%, #0b0d13 65%);
+    color: var(--text);
+    font-family: "Segoe UI", "Yu Gothic UI", "Hiragino Kaku Gothic ProN", sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    padding: 12px 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    background: rgba(12, 14, 20, 0.85);
+    backdrop-filter: blur(8px);
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+  header h1 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .badge {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(92, 225, 230, 0.14);
+    color: var(--accent);
+    border: 1px solid rgba(92, 225, 230, 0.35);
+    font-weight: 600;
+  }
+  .header-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  button, select {
+    background: var(--panel2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 5px 10px;
+    font-size: 12px;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  button:hover, select:hover {
+    border-color: var(--accent);
+    background: #222b3e;
+  }
+  button.active {
+    background: rgba(92, 225, 230, 0.18);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  button.accent {
+    background: linear-gradient(135deg, #2d8fa8, #4256b8);
+    border-color: #65d6ec;
+    color: #fff;
+    font-weight: 600;
+  }
+  button.danger {
+    border-color: rgba(255, 92, 122, 0.5);
+    color: #ff98aa;
+  }
+
+  main {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1fr 370px;
+    gap: 18px;
+    padding: 18px 20px 24px;
+    max-width: 1460px;
+    width: 100%;
+    margin: 0 auto;
+  }
+  @media (max-width: 1100px) {
+    main { grid-template-columns: 1fr; }
+  }
+
+  .device-stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+  }
+  .cardputer-shell {
+    background: linear-gradient(160deg, #2b3140 0%, #1b1f2a 55%, #141720 100%);
+    border: 2px solid #3c465c;
+    border-radius: 22px;
+    padding: 18px 22px 16px;
+    box-shadow:
+      0 26px 65px rgba(0, 0, 0, 0.65),
+      inset 0 1px 1px rgba(255, 255, 255, 0.12);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    position: relative;
+  }
+  .shell-top-meta {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+    color: #93a0be;
+    letter-spacing: 0.08em;
+    font-weight: 600;
+  }
+  .grove-port {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 10px;
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: #10141d;
+    border: 1px solid #35415a;
+    color: #7ee3b8;
+  }
+  .led-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #48f5a7;
+    box-shadow: 0 0 8px #48f5a7;
+    display: inline-block;
+  }
+  .bezel {
+    background: #06080c;
+    padding: 10px;
+    border-radius: 12px;
+    border: 1px solid #343d52;
+    box-shadow: inset 0 0 18px rgba(0, 0, 0, 0.9);
+    position: relative;
+  }
+  .screen-wrap {
+    position: relative;
+    width: 720px;
+    height: 405px;
+    background: #000;
+    overflow: hidden;
+    border-radius: 4px;
+    user-select: none;
+  }
+  .screen-wrap canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    image-rendering: pixelated;
+  }
+  #canvas3d {
+    pointer-events: auto;
+    opacity: 0;
+    transition: opacity 0.25s ease;
+  }
+  #canvas3d.visible { opacity: 1; }
+  #canvas2d { pointer-events: none; }
+
+  .keypad-bar {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+    padding-top: 2px;
+  }
+  .keycap {
+    background: linear-gradient(180deg, #2d3548 0%, #1e2433 100%);
+    border: 1px solid #444f6b;
+    border-bottom-width: 3px;
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 11px;
+    color: #e6ecff;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .keycap kbd {
+    font-family: Consolas, monospace;
+    font-size: 10px;
+    background: rgba(0, 0, 0, 0.35);
+    padding: 1px 4px;
+    border-radius: 3px;
+    color: var(--accent);
+  }
+  .keycap:active {
+    transform: translateY(1px);
+    border-bottom-width: 2px;
+  }
+
+  .prompt-strip {
+    width: 100%;
+    max-width: 768px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .prompt-row { display: flex; gap: 8px; }
+  .prompt-row input {
+    flex: 1;
+    background: #0d111a;
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 8px 11px;
+    font-size: 13px;
+    outline: none;
+  }
+  .prompt-row input:focus { border-color: var(--accent); }
+  .preset-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .preset-chip {
+    font-size: 11px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid #303a52;
+    color: #c7d2f0;
+  }
+  .preset-chip:hover { border-color: var(--accent2); color: #fff; }
+
+  .inspector { display: flex; flex-direction: column; gap: 12px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 14px;
+  }
+  .card h2 {
+    margin: 0 0 10px;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .ctrl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .ctrl-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12px;
+    margin-bottom: 8px;
+  }
+  .ctrl-row:last-child { margin-bottom: 0; }
+  input[type="range"] { flex: 1; accent-color: var(--accent); }
+
+  .dram-bar {
+    height: 16px;
+    border-radius: 6px;
+    background: #0b0e15;
+    border: 1px solid #2b344a;
+    overflow: hidden;
+    display: flex;
+    margin-bottom: 8px;
+  }
+  .dram-seg { height: 100%; transition: width 0.25s ease; }
+  .dram-legend {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px 10px;
+    font-size: 11px;
+    color: #c2cce6;
+  }
+  .dram-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .dram-dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; margin-right: 5px; }
+  .yield-note {
+    margin-top: 8px;
+    font-size: 11px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: rgba(255, 184, 77, 0.12);
+    border: 1px solid rgba(255, 184, 77, 0.35);
+    color: #ffd38c;
+    display: none;
+  }
+  .yield-note.show { display: block; }
+
+  .log-box {
+    background: #0a0d14;
+    border: 1px solid #232b3d;
+    border-radius: 8px;
+    padding: 8px 10px;
+    height: 185px;
+    overflow-y: auto;
+    font-family: Consolas, "Cascadia Code", monospace;
+    font-size: 11px;
+    line-height: 1.45;
+  }
+  .log-line { margin-bottom: 4px; word-break: break-all; }
+  .log-sys { color: #7e8fb3; }
+  .log-zclaw { color: #5ce1e6; }
+  .log-qjs { color: #c792ea; }
+  .log-ok { color: #5ef29d; }
+  .log-warn { color: #ffb84d; }
+  .log-err { color: #ff6b86; }
+</style>
+</head>
+<body>
+<header>
+  <h1>
+    CLAWPUTER-ADV — OS MOCK
+    <span class="badge">240×135 / mu + 2D Spring + 3D Three.js + zclaw</span>
+  </h1>
+  <div class="header-controls">
+    <span style="font-size:12px;color:var(--muted)">Scale:</span>
+    <button onclick="setScale(2)" id="sc2">2x</button>
+    <button onclick="setScale(3)" id="sc3" class="active">3x (720×405)</button>
+    <button onclick="setScale(4)" id="sc4">4x</button>
+    <button onclick="togglePixelCrisp()" id="btnCrisp" class="active">Pixelated</button>
+    <button onclick="toggleAudio()" id="btnAudio" class="accent">♪ Play BGM</button>
+  </div>
+</header>
+
+<main>
+  <section class="device-stage">
+    <div class="cardputer-shell">
+      <div class="shell-top-meta">
+        <span>CLAWPUTER-ADV // ESP32-S3FN8 (NO PSRAM)</span>
+        <span class="grove-port"><span class="led-dot" id="groveLed"></span>GROVE / EXT: I2C(0x3C,0x76) GPIO1=24.3°C</span>
+      </div>
+
+      <div class="bezel">
+        <div class="screen-wrap" id="screenWrap">
+          <canvas id="canvas3d" width="240" height="135"></canvas>
+          <canvas id="canvas2d" width="240" height="135"></canvas>
+        </div>
+      </div>
+
+      <div class="keypad-bar">
+        <button class="keycap" onclick="dispatchKey('ArrowLeft')"><kbd>←</kbd> Left</button>
+        <button class="keycap" onclick="dispatchKey('ArrowUp')"><kbd>↑</kbd> Up</button>
+        <button class="keycap" onclick="dispatchKey('ArrowDown')"><kbd>↓</kbd> Down</button>
+        <button class="keycap" onclick="dispatchKey('ArrowRight')"><kbd>→</kbd> Right</button>
+        <button class="keycap" onclick="dispatchKey('Enter')"><kbd>Enter</kbd> Open</button>
+        <button class="keycap" onclick="dispatchKey('Escape')"><kbd>Esc</kbd> Back</button>
+        <button class="keycap" onclick="dispatchKey('m')"><kbd>M</kbd> Music HUD</button>
+        <button class="keycap" onclick="dispatchKey('Tab')"><kbd>Tab</kbd> 2D/3D Stage</button>
+        <button class="keycap" onclick="pokeAvatar()"><kbd>Space</kbd> Poke Avatar</button>
+      </div>
+    </div>
+
+    <div class="prompt-strip">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span style="font-size:12px;font-weight:600;color:var(--accent)">zclaw Agent × QuickJS Hardware Sandbox</span>
+        <span style="font-size:11px;color:var(--muted)">Press <kbd>/</kbd> to focus or click a scenario</span>
+      </div>
+      <div class="prompt-row">
+        <input id="agentInput" type="text" placeholder="zclaw に指示を出す (例: I2Cスキャンして / 温度プローブ仕込んで / 3Dで踊って)..." />
+        <button class="accent" onclick="submitAgentPrompt()">Send</button>
+      </div>
+      <div class="preset-row">
+        <button class="preset-chip" onclick="runScenario('i2c')">🔌 I2C バスをスキャン (QuickJS)</button>
+        <button class="preset-chip" onclick="runScenario('probe')">📡 GPIO1 温度の定期プローブ登録</button>
+        <button class="preset-chip" onclick="runScenario('guard')">🛡️ 保護ピン(LCD GPIO37)誤操作ガード</button>
+        <button class="preset-chip" onclick="runScenario('alert')">⚠️ 異常温度シミュレーション発火</button>
+        <button class="preset-chip" onclick="runScenario('dance')">💃 3D ステージで音楽にノって</button>
+      </div>
+    </div>
+  </section>
+
+  <aside class="inspector">
+    <div class="card">
+      <h2>
+        DRAM Budget (334 KiB / No PSRAM)
+        <span id="dramFreeText" style="color:var(--ok);font-family:Consolas,monospace"></span>
+      </h2>
+      <div class="dram-bar" id="dramBar"></div>
+      <div class="dram-legend" id="dramLegend"></div>
+      <div class="yield-note" id="yieldNote"></div>
+    </div>
+
+    <div class="card">
+      <h2>Scene &amp; Environment (PSP XMB Feel)</h2>
+      <div class="ctrl-row">
+        <span>Background</span>
+        <select id="bgSelect" onchange="setBg(this.value)">
+          <option value="wave">LEVEL WAVE (PSP)</option>
+          <option value="ocean">OCEAN + STARS</option>
+          <option value="solar">SOLAR SAIL</option>
+          <option value="flower">FLOWER</option>
+        </select>
+      </div>
+      <div class="ctrl-row">
+        <span>Solar Time</span>
+        <input type="range" id="timeSlider" min="0" max="24" step="0.1" value="17.6" oninput="setSolarTime(this.value)" />
+        <span id="timeLabel" style="width:42px;text-align:right;font-family:Consolas,monospace">17:36</span>
+      </div>
+      <div class="ctrl-row">
+        <span>Music Track</span>
+        <select id="trackSelect" onchange="selectTrack(Number(this.value))">
+          <option value="0">01. Midnight XMB (116 BPM)</option>
+          <option value="1">02. Pocket Circuit (128 BPM)</option>
+          <option value="2">03. Starlight Reader (92 BPM)</option>
+        </select>
+      </div>
+      <div class="ctrl-grid" style="margin-top:8px;">
+        <button onclick="setMood('happy')">Mood: Happy</button>
+        <button onclick="setMood('think')">Mood: Think</button>
+        <button onclick="setMood('sleepy')">Mood: Sleepy</button>
+        <button onclick="setMood('alert')" class="danger">Mood: Alert</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>
+        System / Sandbox Trace
+        <button style="padding:2px 7px;font-size:10px" onclick="clearLog()">Clear</button>
+      </h2>
+      <div class="log-box" id="logBox"></div>
+    </div>
+  </aside>
+</main>
+
+<script src="https://unpkg.com/three@0.164.1/build/three.min.js"></script>
+<script>
+(() => {
+  const W = 240, H = 135;
+  const c2 = document.getElementById('canvas2d');
+  const ctx = c2.getContext('2d');
+  const c3 = document.getElementById('canvas3d');
+  const logBox = document.getElementById('logBox');
+
+  function addLog(tag, msg, cls = 'log-sys') {
+    const d = document.createElement('div');
+    d.className = 'log-line ' + cls;
+    const t = new Date().toTimeString().slice(0, 8);
+    d.textContent = `[${t}] [${tag}] ${msg}`;
+    logBox.appendChild(d);
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+  window.clearLog = () => { logBox.innerHTML = ''; };
+
+  const CATEGORIES = [
+    {
+      name: 'AVATAR',
+      items: [
+        { title: '3D STAGE', desc: 'FULL 3D AYATSURI VIEW', action: () => enterScreen('stage3d') },
+        { title: 'MOOD: HAPPY', desc: 'SPRING + EXPRESSION', action: () => { setMood('happy'); avatarSay('きぶん上々！'); } },
+        { title: 'MOOD: SLEEPY', desc: 'RELAXED IDLE', action: () => { setMood('sleepy'); avatarSay('ふわぁ…ねむい'); } },
+      ]
+    },
+    {
+      name: 'AGENT',
+      items: [
+        { title: 'ZCLAW CONSOLE', desc: 'AI + QUICKJS SANDBOX', action: () => enterScreen('agent') },
+        { title: 'I2C SCAN PROBE', desc: 'ONESHOT QUICKJS', action: () => runScenario('i2c') },
+        { title: 'GPIO1 MONITOR', desc: 'CRON 5S PROBE', action: () => runScenario('probe') },
+      ]
+    },
+    {
+      name: 'MEDIA',
+      items: [
+        { title: 'MUSIC HUD', desc: 'RESIDENT MP3 SERVICE', action: () => toggleMusicHud() },
+        { title: 'NEXT TRACK', desc: 'SWITCH BGM', action: () => nextTrack() },
+        { title: 'BG THEME', desc: 'CYCLE SCENE', action: () => cycleBg() },
+      ]
+    },
+    {
+      name: 'BOOKS',
+      items: [
+        { title: 'EPUB READER', desc: 'READ WITH RESIDENT BGM', action: () => enterScreen('epub') },
+        { title: 'BOOKMARK #1', desc: 'CH.2 SPRING PHYSICS', action: () => { epub.page = 1; enterScreen('epub'); } },
+      ]
+    }
+  ];
+
+  const os = {
+    screen: 'home',
+    catIdx: 0,
+    itemIdx: 0,
+    catVisual: 0,
+    itemVisual: 0,
+    bg: 'wave',
+    solarHour: 17.6,
+    musicHud: false,
+    musicHudY: -36,
+    probeRegistered: false,
+    probeTimer: 0,
+    qjsRunning: false,
+    tlsActive: false,
+    musicYielded: false,
+    bgYielded: false,
+    lastToast: '',
+    toastTimer: 0,
+  };
+
+  const avatar = {
+    mood: 'neutral',
+    moodTimer: 0,
+    x: 184, y: 74,
+    tx: 184, ty: 74,
+    vx: 0, vy: 0,
+    scaleX: 1, scaleY: 1,
+    vsx: 0, vsy: 0,
+    tilt: 0, vtilt: 0, targetTilt: 0,
+    earLag: 0, vear: 0,
+    gazeX: -0.3, gazeY: 0,
+    tgazeX: -0.3, tgazeY: 0,
+    blink: 0, blinkTimer: 2.2,
+    mouthOpen: 0,
+    bubble: 'やあ！Mで音楽、Tabで3Dだよ',
+    bubbleTimer: 5.5,
+    speaking: 0,
+    beatPulse: 0,
+  };
+
+  function impulseAvatar(vy = -120, sx = 1.24, sy = 0.78, tilt = 0.18) {
+    avatar.vy += vy;
+    avatar.scaleX = sx;
+    avatar.scaleY = sy;
+    avatar.vtilt += tilt * 8;
+  }
+
+  function avatarSay(text, duration = 4.2) {
+    avatar.bubble = text;
+    avatar.bubbleTimer = duration;
+    avatar.speaking = Math.min(2.6, text.length * 0.09 + 0.5);
+    impulseAvatar(-55, 1.12, 0.88, (Math.random() - 0.5) * 0.2);
+  }
+
+  window.setMood = (m) => {
+    avatar.mood = m;
+    avatar.moodTimer = 8.0;
+    if (m === 'happy') impulseAvatar(-130, 1.25, 0.76, 0.25);
+    if (m === 'alert') impulseAvatar(-170, 0.82, 1.25, -0.35);
+    if (m === 'think') { avatar.targetTilt = -0.18; }
+    if (m === 'sleepy') { avatar.targetTilt = 0.12; }
+    addLog('AVATAR', `AvatarState.mood = "${m}" (synced 2D & 3D)`, 'log-ok');
+  };
+
+  window.pokeAvatar = () => {
+    const lines = [
+      'くすぐったいよ！',
+      'GPIO の調子はバッチリ！',
+      'いい曲だね〜♪',
+      '3D ステージも見せてあげよっか？',
+      'I2C センサー繋いでみる？'
+    ];
+    setMood('happy');
+    avatarSay(lines[Math.floor(Math.random() * lines.length)]);
+  };
+
+  const TRACKS = [
+    { name: 'Midnight XMB', artist: 'Pocket Synth', bpm: 116, notes: [261.6, 329.6, 392.0, 493.9, 392.0, 329.6, 293.7, 392.0] },
+    { name: 'Pocket Circuit', artist: 'ESP-DSP Crew', bpm: 128, notes: [220.0, 261.6, 329.6, 440.0, 392.0, 329.6, 261.6, 329.6] },
+    { name: 'Starlight Reader', artist: 'Lofi Tape', bpm: 92, notes: [196.0, 246.9, 293.7, 370.0, 329.6, 293.7, 246.9, 220.0] },
+  ];
+  const audio = {
+    ctx: null,
+    playing: false,
+    userWantedPlay: false,
+    trackIdx: 0,
+    volume: 0.45,
+    step: 0,
+    nextNoteTime: 0,
+    level: 0,
+    beat: 0,
+    posSec: 0,
+  };
+
+  function ensureAudioCtx() {
+    if (!audio.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      audio.ctx = new AC();
+    }
+    if (audio.ctx.state === 'suspended') audio.ctx.resume();
+  }
+
+  function triggerSynthStep(time, track, step) {
+    const ac = audio.ctx;
+    const freq = track.notes[step % track.notes.length];
+    const osc = ac.createOscillator();
+    const gain = ac.createGain();
+    osc.type = step % 2 === 0 ? 'triangle' : 'sine';
+    osc.frequency.setValueAtTime(freq, time);
+    gain.gain.setValueAtTime(0.001, time);
+    gain.gain.exponentialRampToValueAtTime(0.14 * audio.volume, time + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.24);
+    osc.connect(gain).connect(ac.destination);
+    osc.start(time);
+    osc.stop(time + 0.26);
+
+    if (step % 4 === 0) {
+      const k = ac.createOscillator();
+      const kg = ac.createGain();
+      k.frequency.setValueAtTime(125, time);
+      k.frequency.exponentialRampToValueAtTime(42, time + 0.11);
+      kg.gain.setValueAtTime(0.24 * audio.volume, time);
+      kg.gain.exponentialRampToValueAtTime(0.001, time + 0.14);
+      k.connect(kg).connect(ac.destination);
+      k.start(time);
+      k.stop(time + 0.15);
+      audio.beat = 1.0;
+      audio.level = 1.0;
+      avatar.beatPulse = 1.0;
+      if (avatar.mood !== 'alert') {
+        avatar.vy -= 34;
+        avatar.scaleY = 0.91;
+        avatar.scaleX = 1.09;
+      }
+    } else {
+      audio.level = Math.max(audio.level, 0.55);
+    }
+  }
+
+  function tickAudio(dt) {
+    audio.level = Math.max(0, audio.level - dt * 2.8);
+    audio.beat = Math.max(0, audio.beat - dt * 4.5);
+    if (!audio.playing || !audio.ctx) return;
+    audio.posSec += dt;
+    const track = TRACKS[audio.trackIdx];
+    const stepDur = 60 / track.bpm / 2;
+    while (audio.nextNoteTime < audio.ctx.currentTime + 0.08) {
+      triggerSynthStep(audio.nextNoteTime, track, audio.step++);
+      audio.nextNoteTime += stepDur;
+    }
+  }
+
+  window.toggleAudio = () => {
+    ensureAudioCtx();
+    audio.playing = !audio.playing;
+    audio.userWantedPlay = audio.playing;
+    if (audio.playing) {
+      audio.nextNoteTime = audio.ctx.currentTime + 0.03;
+      document.getElementById('btnAudio').textContent = '❚❚ Pause BGM';
+      addLog('AUDIO', `Playing: ${TRACKS[audio.trackIdx].name} (Resident Service)`, 'log-ok');
+      avatarSay(`♪ ${TRACKS[audio.trackIdx].name}`);
+    } else {
+      document.getElementById('btnAudio').textContent = '♪ Play BGM';
+      addLog('AUDIO', 'Paused', 'log-sys');
+    }
+    updateDramUI();
+  };
+
+  window.selectTrack = (idx) => {
+    audio.trackIdx = (idx + TRACKS.length) % TRACKS.length;
+    audio.posSec = 0;
+    document.getElementById('trackSelect').value = String(audio.trackIdx);
+    addLog('AUDIO', `Track -> ${TRACKS[audio.trackIdx].name}`, 'log-sys');
+    if (audio.playing) avatarSay(`♪ ${TRACKS[audio.trackIdx].name}`, 3.0);
+  };
+
+  function nextTrack() { selectTrack(audio.trackIdx + 1); }
+
+  function toggleMusicHud() {
+    os.musicHud = !os.musicHud;
+    if (os.musicHud && !audio.playing) toggleAudio();
+  }
+
+  const epub = {
+    title: 'ポケット端末と相棒の設計論',
+    page: 0,
+    pages: [
+      {
+        ch: 'Ch.1 240×135の小さな世界',
+        lines: [
+          '小さな液晶の中に、ただメニューが並んでいる',
+          'だけでは味気ない。音楽が流れ、時間とともに',
+          '背景の色が移ろい、そこに相棒が生きている。',
+          '',
+          'PSP の XMB が心地よかった理由は、機能を',
+          '開く前から「世界」が動いていたからだ。',
+          'BGM を聴きながら、こうして本も読める。'
+        ]
+      },
+      {
+        ch: 'Ch.2 バネ物理とベクター表現',
+        lines: [
+          'PSRAM のない 334KiB のメモリと限られた',
+          'Flash では、連番画像は贅沢すぎる。',
+          'だからこそベクター図形に 2次バネ物理を',
+          '組み合わせる。',
+          '',
+          '  a = -k * (x - target) - c * v',
+          '',
+          'たったこれだけで、音楽のビートにも通知にも',
+          '生き物らしい「重み」と「遅れ」が宿る。'
+        ]
+      },
+      {
+        ch: 'Ch.3 エージェントとハードウェア',
+        lines: [
+          '物理キーボードと Grove ポートを持つこの機体',
+          'は、AI にとって「手足」そのものだ。',
+          'QuickJS のワンショット実行で I2C を叩き、',
+          '定期プローブが異常を見つければ相棒が',
+          '跳ねて教えてくれる。',
+          '',
+          '[M] でいつでも音楽 HUD を操作できます。'
+        ]
+      }
+    ]
+  };
+
+  const agentView = {
+    history: [
+      { role: 'sys', text: 'zclaw v0.9 + QuickJS-ng (upstream) ready.' },
+      { role: 'sys', text: 'Protected pins: LCD(33-38), SD(12,14,39,40), KB.' },
+      { role: 'ai',  text: '外部センサーや GPIO の調査なら任せて！' }
+    ]
+  };
+
+  const DRAM_TOTAL = 334;
+  function computeDram() {
+    const segs = [
+      { name: 'IDF+HAL+mu', kb: 78, color: '#4c7cf0' },
+      { name: 'Wi-Fi', kb: 37, color: '#6b5ce7' },
+    ];
+    let bgKb = os.bg === 'flower' ? 32 : 12;
+    if (os.bgYielded || os.screen === 'epub' || os.screen === 'stage3d') bgKb = 2;
+    segs.push({ name: 'Scene BG', kb: bgKb, color: '#2ec4b6' });
+
+    let avKb = os.screen === 'stage3d' ? 68 : 6;
+    segs.push({ name: os.screen === 'stage3d' ? 'Avatar 3D' : 'Avatar 2D', kb: avKb, color: '#ff7eb6' });
+
+    let mp3Kb = (audio.playing && !os.musicYielded) ? 38 : 4;
+    segs.push({ name: 'Audio MP3', kb: mp3Kb, color: '#5ef29d' });
+
+    if (os.screen === 'epub') segs.push({ name: 'EPUB Buf', kb: 44, color: '#f7b731' });
+    if (os.tlsActive) segs.push({ name: 'zclaw TLS', kb: 54, color: '#5ce1e6' });
+    if (os.qjsRunning) segs.push({ name: 'QuickJS', kb: 62, color: '#c792ea' });
+
+    const used = segs.reduce((a, b) => a + b.kb, 0);
+    return { segs, used, free: Math.max(0, DRAM_TOTAL - used) };
+  }
+
+  function updateDramUI() {
+    const { segs, used, free } = computeDram();
+    const bar = document.getElementById('dramBar');
+    const leg = document.getElementById('dramLegend');
+    const freeTxt = document.getElementById('dramFreeText');
+    const yieldEl = document.getElementById('yieldNote');
+
+    freeTxt.textContent = `Used ${used} / ${DRAM_TOTAL} KiB (Free ${free} KiB)`;
+    freeTxt.style.color = free < 40 ? 'var(--warn)' : 'var(--ok)';
+
+    bar.innerHTML = segs.map(s =>
+      `<div class="dram-seg" style="width:${(s.kb / DRAM_TOTAL) * 100}%;background:${s.color}" title="${s.name}: ${s.kb} KiB"></div>`
+    ).join('');
+
+    leg.innerHTML = segs.map(s =>
+      `<div class="dram-item"><span><span class="dram-dot" style="background:${s.color}"></span>${s.name}</span><span style="font-family:Consolas,monospace">${s.kb}K</span></div>`
+    ).join('');
+
+    const notes = [];
+    if (os.bgYielded) notes.push('Heavy BG buffer yielded for zclaw');
+    if (os.musicYielded) notes.push('MP3 decoder yielded (position saved, auto-resume)');
+    if (notes.length) {
+      yieldEl.textContent = '⚡ Graceful Yield (zclaw priority): ' + notes.join(' / ');
+      yieldEl.classList.add('show');
+    } else {
+      yieldEl.classList.remove('show');
+    }
+  }
+
+  function withZclawLease(taskName, runFn) {
+    os.tlsActive = true;
+    os.bgYielded = (os.bg === 'flower');
+    const wouldExceed = (os.screen === 'stage3d' || os.screen === 'epub') && audio.playing;
+    if (wouldExceed) {
+      os.musicYielded = true;
+      audio.playing = false;
+      addLog('MEM', 'DRAM tight -> Audio MP3 gracefully yielded for zclaw', 'log-warn');
+    }
+    updateDramUI();
+    addLog('ZCLAW', `Session start: ${taskName}`, 'log-zclaw');
+
+    runFn(() => {
+      os.tlsActive = false;
+      os.qjsRunning = false;
+      os.bgYielded = false;
+      if (os.musicYielded) {
+        os.musicYielded = false;
+        if (audio.userWantedPlay) {
+          audio.playing = true;
+          if (audio.ctx) audio.nextNoteTime = audio.ctx.currentTime + 0.05;
+          addLog('MEM', 'zclaw finished -> Audio MP3 resumed seamlessly', 'log-ok');
+        }
+      }
+      updateDramUI();
+    });
+  }
+
+  window.runScenario = (kind) => {
+    if (kind === 'dance') {
+      enterScreen('stage3d');
+      if (!audio.playing) toggleAudio();
+      setMood('happy');
+      avatarSay('3Dステージでノリノリだよ！♪', 4.5);
+      return;
+    }
+    if (kind === 'alert') {
+      setMood('alert');
+      avatarSay('⚠️ GPIO1 温度 42.8℃！ 閾値超過！', 5.5);
+      addLog('PROBE', 'cron[gpio1_temp] -> QuickJS oneshot (11ms, peak 38KB) -> ALERT 42.8C', 'log-err');
+      os.lastToast = 'PROBE ALERT: GPIO1 = 42.8°C';
+      os.toastTimer = 4.0;
+      return;
+    }
+
+    withZclawLease(kind, (done) => {
+      setMood('think');
+      avatarSay('ちょっと調べてみるね…', 2.2);
+
+      if (kind === 'i2c') {
+        agentView.history.push({ role: 'user', text: 'I2C バスをスキャンして' });
+        setTimeout(() => {
+          os.qjsRunning = true;
+          updateDramUI();
+          addLog('QJS', 'eval_js: i2c.scan(0) [heap_limit=64KB, timeout=500ms]', 'log-qjs');
+        }, 550);
+        setTimeout(() => {
+          addLog('QJS', 'stdout: ["0x3C (SSD1306)", "0x76 (BME280)"] (14ms, freed)', 'log-ok');
+          agentView.history.push({ role: 'ai', text: 'I2C0 で 0x3C(OLED) と 0x76(BME280) を発見！' });
+          setMood('happy');
+          avatarSay('0x3C と 0x76 を見つけたよ！', 4.5);
+          done();
+        }, 1450);
+      } else if (kind === 'probe') {
+        agentView.history.push({ role: 'user', text: 'GPIO1 温度を 5秒ごとに監視して' });
+        setTimeout(() => {
+          os.qjsRunning = true;
+          updateDramUI();
+          addLog('QJS', 'cron.register("gpio1_temp", "*/5s", "sd:/probes/temp.js")', 'log-qjs');
+        }, 500);
+        setTimeout(() => {
+          os.probeRegistered = true;
+          os.probeTimer = 5.0;
+          addLog('QJS', 'Probe registered. Resident RAM = 0 KB (oneshot wakeup)', 'log-ok');
+          agentView.history.push({ role: 'ai', text: '5秒ごとの定期プローブを登録したよ (常駐RAM 0KB)' });
+          setMood('happy');
+          avatarSay('GPIO1 の見張り、まかせて！', 4.2);
+          done();
+        }, 1300);
+      } else if (kind === 'guard') {
+        agentView.history.push({ role: 'user', text: 'GPIO37 に HIGH を出力して' });
+        setTimeout(() => {
+          os.qjsRunning = true;
+          updateDramUI();
+          addLog('QJS', 'eval_js: gpio.write(37, 1)', 'log-qjs');
+        }, 450);
+        setTimeout(() => {
+          addLog('GUARD', 'EACCES: GPIO37 is reserved by LCD_SPI bus! Blocked.', 'log-err');
+          agentView.history.push({ role: 'ai', text: 'GPIO37 は LCD 用ピンだから安全ガードで止めたよ！' });
+          setMood('alert');
+          avatarSay('だめ！GPIO37は画面のピンだよ！', 4.5);
+          done();
+        }, 1250);
+      }
+    });
+  };
+
+  window.submitAgentPrompt = () => {
+    const inp = document.getElementById('agentInput');
+    const text = inp.value.trim();
+    if (!text) return;
+    inp.value = '';
+    if (/i2c|スキャン|scan/i.test(text)) return runScenario('i2c');
+    if (/プローブ|監視|温度|cron/i.test(text)) return runScenario('probe');
+    if (/37|lcd|ガード/i.test(text)) return runScenario('guard');
+    if (/3d|踊|ダンス/i.test(text)) return runScenario('dance');
+
+    enterScreen('agent');
+    agentView.history.push({ role: 'user', text });
+    withZclawLease('chat', (done) => {
+      setMood('think');
+      avatarSay('考え中…', 2.0);
+      setTimeout(() => {
+        os.qjsRunning = true;
+        updateDramUI();
+        addLog('QJS', `eval_js sandbox for "${text}" (8ms)`, 'log-qjs');
+      }, 450);
+      setTimeout(() => {
+        const reply = `「${text.slice(0, 14)}」了解！QuickJS で確認完了したよ。`;
+        agentView.history.push({ role: 'ai', text: reply });
+        setMood('happy');
+        avatarSay(reply, 4.2);
+        done();
+      }, 1200);
+    });
+  };
+
+  function enterScreen(name) {
+    os.screen = name;
+    c3.classList.toggle('visible', name === 'stage3d');
+    if (name === 'stage3d') {
+      addLog('MODE', 'Switched to 3D Stage (Three.js / ayatsuri role)', 'log-ok');
+    } else if (name === 'epub') {
+      addLog('MODE', 'Switched to EPUB Reader (BGM stays resident)', 'log-sys');
+    } else if (name === 'agent') {
+      addLog('MODE', 'Switched to zclaw Console', 'log-zclaw');
+    } else {
+      addLog('MODE', 'Returned to Home (2D Spring Avatar + XMB)', 'log-sys');
+    }
+    updateDramUI();
+  }
+
+  function cycleBg() {
+    const list = ['wave', 'ocean', 'solar', 'flower'];
+    const next = list[(list.indexOf(os.bg) + 1) % list.length];
+    setBg(next);
+  }
+
+  window.setBg = (val) => {
+    os.bg = val;
+    document.getElementById('bgSelect').value = val;
+    addLog('SCENE', `Background -> ${val.toUpperCase()}`, 'log-sys');
+    updateDramUI();
+  };
+
+  window.setSolarTime = (val) => {
+    os.solarHour = Number(val);
+    const hh = Math.floor(os.solarHour) % 24;
+    const mm = Math.floor((os.solarHour % 1) * 60);
+    document.getElementById('timeLabel').textContent =
+      `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  };
+
+  window.setScale = (s) => {
+    const wrap = document.getElementById('screenWrap');
+    wrap.style.width = (W * s) + 'px';
+    wrap.style.height = (H * s) + 'px';
+    ['sc2', 'sc3', 'sc4'].forEach(id => document.getElementById(id).classList.remove('active'));
+    document.getElementById('sc' + s).classList.add('active');
+  };
+
+  window.togglePixelCrisp = () => {
+    const btn = document.getElementById('btnCrisp');
+    const crisp = !btn.classList.contains('active');
+    btn.classList.toggle('active', crisp);
+    const mode = crisp ? 'pixelated' : 'auto';
+    c2.style.imageRendering = mode;
+    c3.style.imageRendering = mode;
+  };
+
+  window.dispatchKey = (key) => {
+    if (key === 'm' || key === 'M') { toggleMusicHud(); return; }
+    if (key === 'Tab') {
+      enterScreen(os.screen === 'stage3d' ? 'home' : 'stage3d');
+      return;
+    }
+    if (key === '/') {
+      document.getElementById('agentInput').focus();
+      return;
+    }
+
+    if (os.musicHud) {
+      if (key === 'ArrowRight') { nextTrack(); return; }
+      if (key === 'ArrowLeft') { selectTrack(audio.trackIdx - 1); return; }
+      if (key === 'ArrowUp') { audio.volume = Math.min(1, audio.volume + 0.1); return; }
+      if (key === 'ArrowDown') { audio.volume = Math.max(0.05, audio.volume - 0.1); return; }
+      if (key === 'Enter' || key === ' ') { toggleAudio(); return; }
+      if (key === 'Escape') { os.musicHud = false; return; }
+    }
+
+    if (os.screen === 'home') {
+      if (key === 'ArrowLeft') {
+        os.catIdx = (os.catIdx - 1 + CATEGORIES.length) % CATEGORIES.length;
+        os.itemIdx = 0;
+        avatar.tgazeX = -0.6;
+        impulseAvatar(-28, 1.05, 0.95, -0.08);
+      } else if (key === 'ArrowRight') {
+        os.catIdx = (os.catIdx + 1) % CATEGORIES.length;
+        os.itemIdx = 0;
+        avatar.tgazeX = -0.2;
+        impulseAvatar(-28, 1.05, 0.95, 0.08);
+      } else if (key === 'ArrowUp') {
+        const len = CATEGORIES[os.catIdx].items.length;
+        os.itemIdx = (os.itemIdx - 1 + len) % len;
+        avatar.tgazeY = -0.35;
+      } else if (key === 'ArrowDown') {
+        const len = CATEGORIES[os.catIdx].items.length;
+        os.itemIdx = (os.itemIdx + 1) % len;
+        avatar.tgazeY = 0.35;
+      } else if (key === 'Enter') {
+        CATEGORIES[os.catIdx].items[os.itemIdx].action();
+      }
+    } else if (os.screen === 'epub') {
+      if (key === 'ArrowRight' || key === 'Enter') {
+        epub.page = Math.min(epub.pages.length - 1, epub.page + 1);
+      } else if (key === 'ArrowLeft') {
+        epub.page = Math.max(0, epub.page - 1);
+      } else if (key === 'Escape') {
+        enterScreen('home');
+      }
+    } else if (os.screen === 'stage3d' || os.screen === 'agent') {
+      if (key === 'Escape') enterScreen('home');
+      if (os.screen === 'stage3d' && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+        threeState.targetYaw += key === 'ArrowRight' ? 0.45 : -0.45;
+      }
+    }
+  };
+
+  window.addEventListener('keydown', (e) => {
+    if (document.activeElement === document.getElementById('agentInput')) {
+      if (e.key === 'Enter') { submitAgentPrompt(); e.preventDefault(); }
+      if (e.key === 'Escape') { document.getElementById('agentInput').blur(); }
+      return;
+    }
+    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Tab', ' ', '/'].includes(e.key)) {
+      e.preventDefault();
+    }
+    if (e.key === ' ') { pokeAvatar(); return; }
+    dispatchKey(e.key);
+  });
+
+  const threeState = {
+    ok: false,
+    scene: null,
+    camera: null,
+    renderer: null,
+    root: null,
+    head: null,
+    leftEye: null,
+    rightEye: null,
+    headphones: null,
+    earL: null,
+    earR: null,
+    yaw: 0,
+    targetYaw: 0,
+    dragging: false,
+    lastX: 0,
+  };
+
+  function initThree() {
+    if (typeof THREE === 'undefined') {
+      addLog('3D', 'Three.js CDN unavailable (offline), using 2D fallback', 'log-warn');
+      return;
+    }
+    const renderer = new THREE.WebGLRenderer({ canvas: c3, antialias: false, alpha: true });
+    renderer.setSize(W, H, false);
+    renderer.setPixelRatio(1);
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(36, W / H, 0.1, 100);
+    camera.position.set(0, 0.35, 4.4);
+    camera.lookAt(0, 0.1, 0);
+
+    scene.add(new THREE.AmbientLight(0x9ab4ff, 1.2));
+    const key = new THREE.DirectionalLight(0xfff4e0, 1.8);
+    key.position.set(2.5, 3.5, 3.2);
+    scene.add(key);
+    const rim = new THREE.DirectionalLight(0x5ce1e6, 1.3);
+    rim.position.set(-3, 1.5, -2.5);
+    scene.add(rim);
+
+    const root = new THREE.Group();
+    scene.add(root);
+
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0xedf2ff, roughness: 0.38, metalness: 0.08 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.3, metalness: 0.25 });
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x182032, roughness: 0.25, metalness: 0.1 });
+    const cheekMat = new THREE.MeshBasicMaterial({ color: 0xff7eb6 });
+    const glowMat = new THREE.MeshBasicMaterial({ color: 0x5ce1e6 });
+
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.56, 0.68, 16), bodyMat);
+    torso.position.y = -0.68;
+    root.add(torso);
+
+    const badge = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.22, 0.12), trimMat);
+    badge.position.set(0, -0.64, 0.48);
+    root.add(badge);
+
+    const head = new THREE.Group();
+    head.position.y = 0.2;
+    root.add(head);
+
+    const skull = new THREE.Mesh(new THREE.BoxGeometry(1.36, 1.02, 0.94), bodyMat);
+    head.add(skull);
+
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.72, 0.08), darkMat);
+    visor.position.set(0, 0.02, 0.45);
+    head.add(visor);
+
+    const eyeGeo = new THREE.SphereGeometry(0.11, 12, 12);
+    const leftEye = new THREE.Mesh(eyeGeo, glowMat);
+    leftEye.position.set(-0.27, 0.08, 0.50);
+    const rightEye = new THREE.Mesh(eyeGeo, glowMat);
+    rightEye.position.set(0.27, 0.08, 0.50);
+    head.add(leftEye, rightEye);
+
+    const cheekGeo = new THREE.SphereGeometry(0.075, 10, 10);
+    const cheekL = new THREE.Mesh(cheekGeo, cheekMat);
+    cheekL.scale.set(1.3, 0.65, 0.5);
+    cheekL.position.set(-0.39, -0.10, 0.50);
+    const cheekR = cheekL.clone();
+    cheekR.position.x = 0.39;
+    head.add(cheekL, cheekR);
+
+    const earGeo = new THREE.ConeGeometry(0.14, 0.42, 10);
+    const earL = new THREE.Mesh(earGeo, trimMat);
+    earL.position.set(-0.46, 0.68, 0);
+    earL.rotation.z = 0.22;
+    const earR = new THREE.Mesh(earGeo, trimMat);
+    earR.position.set(0.46, 0.68, 0);
+    earR.rotation.z = -0.22;
+    head.add(earL, earR);
+
+    const hp = new THREE.Group();
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.76, 0.06, 8, 24, Math.PI), new THREE.MeshStandardMaterial({ color: 0xff7eb6, roughness: 0.3 }));
+    band.position.y = 0.08;
+    const cupGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.16, 14);
+    const cupMat = new THREE.MeshStandardMaterial({ color: 0xff5c97, roughness: 0.3 });
+    const cupL = new THREE.Mesh(cupGeo, cupMat);
+    cupL.rotation.z = Math.PI / 2;
+    cupL.position.set(-0.74, 0.04, 0);
+    const cupR = cupL.clone();
+    cupR.position.x = 0.74;
+    hp.add(band, cupL, cupR);
+    head.add(hp);
+
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.85, 1.25, 32),
+      new THREE.MeshBasicMaterial({ color: 0x5ce1e6, side: THREE.DoubleSide, transparent: true, opacity: 0.35 })
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = -1.12;
+    scene.add(ring);
+
+    c3.addEventListener('pointerdown', (e) => { threeState.dragging = true; threeState.lastX = e.clientX; });
+    window.addEventListener('pointerup', () => { threeState.dragging = false; });
+    window.addEventListener('pointermove', (e) => {
+      if (!threeState.dragging || os.screen !== 'stage3d') return;
+      threeState.targetYaw += (e.clientX - threeState.lastX) * 0.015;
+      threeState.lastX = e.clientX;
+    });
+
+    Object.assign(threeState, { ok: true, scene, camera, renderer, root, head, leftEye, rightEye, headphones: hp, earL, earR });
+  }
+
+  function renderThree(t) {
+    if (!threeState.ok || os.screen !== 'stage3d') return;
+    threeState.yaw += (threeState.targetYaw - threeState.yaw) * 0.12;
+    const groove = audio.playing ? Math.sin(t * 7.5) * 0.16 : Math.sin(t * 1.8) * 0.04;
+    threeState.root.rotation.y = threeState.yaw + groove;
+    threeState.root.position.y = Math.sin(t * (audio.playing ? 7.5 : 2.2)) * 0.06 + audio.beat * 0.12;
+    threeState.head.rotation.z = avatar.tilt * 0.9;
+    threeState.head.scale.set(avatar.scaleX, avatar.scaleY, 1);
+
+    const eyeSy = avatar.blink > 0.5 ? 0.12 : (avatar.mood === 'sleepy' ? 0.45 : 1.0);
+    threeState.leftEye.scale.y = eyeSy;
+    threeState.rightEye.scale.y = eyeSy;
+    threeState.headphones.visible = audio.playing;
+
+    threeState.earL.rotation.z = 0.22 + avatar.earLag * 0.5;
+    threeState.earR.rotation.z = -0.22 + avatar.earLag * 0.5;
+
+    threeState.renderer.render(threeState.scene, threeState.camera);
+  }
+
+  function skyColors(hour) {
+    if (hour >= 16 && hour < 19.5) return ['#1a1333', '#732c5c', '#e87654'];
+    if (hour >= 6 && hour < 16)    return ['#0e2a5c', '#1e5b9c', '#58b3d8'];
+    if (hour >= 4.5 && hour < 6)   return ['#151b38', '#423d73', '#c77c8d'];
+    return ['#060916', '#0e1834', '#182b52'];
+  }
+
+  function drawBackground(t) {
+    const [cTop, cMid, cBot] = skyColors(os.solarHour);
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, cTop);
+    g.addColorStop(0.55, cMid);
+    g.addColorStop(1, cBot);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    const energy = 1 + audio.level * 1.6;
+
+    if (os.bg === 'wave') {
+      for (let w = 0; w < 3; w++) {
+        ctx.beginPath();
+        const baseY = 66 + w * 14;
+        const amp = (8 + w * 4) * energy;
+        ctx.moveTo(0, H);
+        for (let x = 0; x <= W; x += 6) {
+          const y = baseY + Math.sin(x * 0.022 + t * (1.1 + w * 0.35) + w * 1.4) * amp
+                          + Math.cos(x * 0.011 - t * 0.7) * (4 * energy);
+          ctx.lineTo(x, y);
+        }
+        ctx.lineTo(W, H);
+        ctx.closePath();
+        ctx.fillStyle = w === 0 ? 'rgba(92,225,230,0.14)' : w === 1 ? 'rgba(255,126,182,0.11)' : 'rgba(255,255,255,0.08)';
+        ctx.fill();
+        ctx.strokeStyle = w === 0 ? 'rgba(130,240,255,0.42)' : 'rgba(255,255,255,0.18)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+    } else if (os.bg === 'ocean') {
+      for (let i = 0; i < 28; i++) {
+        const sx = (i * 53 + 17) % W;
+        const sy = (i * 29 + 7) % 62;
+        const tw = 0.35 + 0.65 * Math.abs(Math.sin(t * 1.5 + i));
+        ctx.fillStyle = `rgba(255,255,240,${tw * 0.8})`;
+        ctx.fillRect(sx, sy, 1, 1);
+      }
+      const hor = 74;
+      ctx.fillStyle = 'rgba(8, 18, 42, 0.55)';
+      ctx.fillRect(0, hor, W, H - hor);
+      for (let y = hor; y < H; y += 3) {
+        const span = (y - hor) * 0.9 + 8 * energy;
+        const ox = Math.sin(t * 2.2 + y * 0.4) * 5;
+        ctx.fillStyle = 'rgba(255, 220, 180, 0.18)';
+        ctx.fillRect(W * 0.38 - span * 0.5 + ox, y, span, 1);
+      }
+    } else if (os.bg === 'solar') {
+      for (let i = 0; i < 36; i++) {
+        const sx = ((i * 71 - t * (8 + (i % 5) * 4)) % W + W) % W;
+        const sy = (i * 37) % H;
+        ctx.fillStyle = 'rgba(220,240,255,0.6)';
+        ctx.fillRect(sx, sy, 1, 1);
+      }
+      const cx = 78, cy = 68 + Math.sin(t * 1.4) * 4;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(Math.sin(t * 0.6) * 0.15);
+      ctx.beginPath();
+      ctx.moveTo(0, -26 * energy * 0.85);
+      ctx.lineTo(24, 0);
+      ctx.lineTo(0, 26 * energy * 0.85);
+      ctx.lineTo(-24, 0);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(255, 214, 130, 0.24)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 235, 180, 0.7)';
+      ctx.stroke();
+      ctx.restore();
+    } else if (os.bg === 'flower') {
+      for (let i = 0; i < 16; i++) {
+        const px = ((i * 37 + t * (12 + (i % 4) * 4)) % (W + 20)) - 10;
+        const py = ((i * 23 + Math.sin(t * 1.4 + i) * 14 + t * 5) % (H + 16)) - 8;
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(t + i);
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,165,205,0.42)' : 'rgba(255,220,235,0.32)';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 4.5 * energy * 0.85, 2.2, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+
+  function updateAvatarPhysics(dt) {
+    if (os.screen === 'home') {
+      avatar.tx = 186;
+      avatar.ty = 78 + (audio.playing ? Math.sin(performance.now() * 0.008) * 3.5 : Math.sin(performance.now() * 0.0025) * 2);
+    } else if (os.screen === 'epub') {
+      avatar.tx = 220;
+      avatar.ty = 114;
+    } else if (os.screen === 'agent') {
+      avatar.tx = 208;
+      avatar.ty = 96;
+    }
+
+    const k = 150, c = 14;
+    avatar.vx += (-k * (avatar.x - avatar.tx) - c * avatar.vx) * dt;
+    avatar.vy += (-k * (avatar.y - avatar.ty) - c * avatar.vy) * dt;
+    avatar.x += avatar.vx * dt;
+    avatar.y += avatar.vy * dt;
+
+    avatar.vsx += (-180 * (avatar.scaleX - 1) - 15 * avatar.vsx) * dt;
+    avatar.vsy += (-180 * (avatar.scaleY - 1) - 15 * avatar.vsy) * dt;
+    avatar.scaleX += avatar.vsx * dt;
+    avatar.scaleY += avatar.vsy * dt;
+
+    const autoTilt = audio.playing ? Math.sin(performance.now() * 0.006) * 0.1 : 0;
+    const tTilt = avatar.targetTilt + autoTilt;
+    avatar.vtilt += (-120 * (avatar.tilt - tTilt) - 12 * avatar.vtilt) * dt;
+    avatar.tilt += avatar.vtilt * dt;
+    avatar.targetTilt *= Math.pow(0.25, dt);
+
+    const earTarget = -avatar.vx * 0.003 - avatar.vtilt * 0.14;
+    avatar.vear += (-95 * (avatar.earLag - earTarget) - 9 * avatar.vear) * dt;
+    avatar.earLag += avatar.vear * dt;
+
+    avatar.gazeX += (avatar.tgazeX - avatar.gazeX) * Math.min(1, dt * 8);
+    avatar.gazeY += (avatar.tgazeY - avatar.gazeY) * Math.min(1, dt * 8);
+
+    avatar.blinkTimer -= dt;
+    if (avatar.blinkTimer <= 0) {
+      avatar.blink = 1;
+      avatar.blinkTimer = 2.4 + Math.random() * 2.8;
+    }
+    avatar.blink = Math.max(0, avatar.blink - dt * 7);
+
+    if (avatar.speaking > 0) {
+      avatar.speaking -= dt;
+      avatar.mouthOpen = 0.3 + 0.7 * Math.abs(Math.sin(performance.now() * 0.025));
+    } else {
+      avatar.mouthOpen = Math.max(0, avatar.mouthOpen - dt * 8);
+    }
+    if (avatar.bubbleTimer > 0) avatar.bubbleTimer -= dt;
+    if (avatar.moodTimer > 0) {
+      avatar.moodTimer -= dt;
+      if (avatar.moodTimer <= 0) avatar.mood = 'neutral';
+    }
+  }
+
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+  }
+
+  function drawAvatar2D(scaleFactor = 1.0) {
+    ctx.save();
+    ctx.translate(avatar.x, avatar.y);
+    ctx.rotate(avatar.tilt);
+    ctx.scale(avatar.scaleX * scaleFactor, avatar.scaleY * scaleFactor);
+
+    ctx.fillStyle = 'rgba(0,0,0,0.32)';
+    ctx.beginPath();
+    ctx.ellipse(0, 26, 20, 4.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    for (const dir of [-1, 1]) {
+      ctx.save();
+      ctx.translate(dir * 12, -16);
+      ctx.rotate(dir * 0.22 + avatar.earLag);
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.moveTo(-3.5, 2);
+      ctx.lineTo(0, -11);
+      ctx.lineTo(3.5, 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.fillStyle = '#dce6ff';
+    roundRect(-13, 11, 26, 13, 5);
+    ctx.fill();
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(-6, 15, 12, 5);
+
+    ctx.fillStyle = '#f2f6ff';
+    roundRect(-22, -17, 44, 30, 8);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(24,32,50,0.5)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = '#151c2e';
+    roundRect(-18, -13, 36, 22, 5);
+    ctx.fill();
+
+    const gx = avatar.gazeX * 3.5;
+    const gy = avatar.gazeY * 2.5;
+    const eyeColor = avatar.mood === 'alert' ? '#ff6b86' : avatar.mood === 'think' ? '#ffd166' : '#5ce1e6';
+    ctx.fillStyle = eyeColor;
+    ctx.strokeStyle = eyeColor;
+    ctx.lineWidth = 1.8;
+
+    for (const ex of [-8, 8]) {
+      const x = ex + gx, y = -3 + gy;
+      if (avatar.blink > 0.4) {
+        ctx.beginPath();
+        ctx.moveTo(x - 3, y);
+        ctx.lineTo(x + 3, y);
+        ctx.stroke();
+      } else if (avatar.mood === 'happy') {
+        ctx.beginPath();
+        ctx.arc(x, y + 1, 3.2, Math.PI * 1.1, Math.PI * 1.9);
+        ctx.stroke();
+      } else if (avatar.mood === 'sleepy') {
+        ctx.fillRect(x - 3, y, 6, 1.8);
+      } else if (avatar.mood === 'alert') {
+        ctx.beginPath();
+        ctx.arc(x, y, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.ellipse(x, y, 2.7, 3.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.fillStyle = 'rgba(255, 126, 182, 0.72)';
+    ctx.fillRect(-14 + gx * 0.5, 1 + gy * 0.4, 4, 2);
+    ctx.fillRect(10 + gx * 0.5, 1 + gy * 0.4, 4, 2);
+
+    ctx.fillStyle = eyeColor;
+    if (avatar.mouthOpen > 0.15) {
+      ctx.beginPath();
+      ctx.ellipse(gx * 0.6, 4 + gy * 0.4, 3, 1 + avatar.mouthOpen * 2.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (avatar.mood === 'alert') {
+      ctx.fillRect(-3 + gx * 0.6, 3.5, 6, 2);
+    } else {
+      ctx.beginPath();
+      ctx.arc(gx * 0.6, 2.5 + gy * 0.4, 2.5, 0.15 * Math.PI, 0.85 * Math.PI);
+      ctx.stroke();
+    }
+
+    if (audio.playing) {
+      ctx.strokeStyle = '#ff7eb6';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(0, -3, 23, Math.PI * 1.06, Math.PI * 1.94);
+      ctx.stroke();
+      ctx.fillStyle = '#ff5c97';
+      roundRect(-25, -8, 4.5, 11, 2);
+      ctx.fill();
+      roundRect(20.5, -8, 4.5, 11, 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+
+    if (avatar.bubbleTimer > 0 && avatar.bubble && os.screen !== 'epub') {
+      ctx.save();
+      ctx.font = '8px "Yu Gothic UI", sans-serif';
+      const pad = 5;
+      const tw = Math.min(132, ctx.measureText(avatar.bubble).width);
+      const bw = tw + pad * 2;
+      const bh = 15;
+      const bx = Math.max(6, Math.min(W - bw - 6, avatar.x - bw * 0.65));
+      const by = Math.max(18, avatar.y - 42);
+      ctx.fillStyle = 'rgba(14, 18, 30, 0.86)';
+      roundRect(bx, by, bw, bh, 4);
+      ctx.fill();
+      ctx.strokeStyle = avatar.mood === 'alert' ? '#ff6b86' : 'rgba(92,225,230,0.75)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = '#eef4ff';
+      ctx.fillText(avatar.bubble, bx + pad, by + 10.5, 132);
+      ctx.restore();
+    }
+  }
+
+  function drawStatusBar() {
+    ctx.fillStyle = 'rgba(8, 12, 22, 0.42)';
+    ctx.fillRect(0, 0, W, 13);
+    ctx.font = '7px Consolas, monospace';
+    ctx.fillStyle = '#cfe0ff';
+    const hh = String(Math.floor(os.solarHour) % 24).padStart(2, '0');
+    const mm = String(Math.floor((os.solarHour % 1) * 60)).padStart(2, '0');
+    ctx.fillText(`${hh}:${mm}`, 5, 9);
+
+    if (os.probeRegistered) {
+      ctx.fillStyle = '#5ef29d';
+      ctx.fillText('●PROBE', 34, 9);
+    }
+    if (audio.playing) {
+      ctx.fillStyle = '#ff9ecb';
+      const tname = TRACKS[audio.trackIdx].name.slice(0, 12);
+      ctx.fillText(`♪ ${tname}`, 78, 9);
+    }
+    ctx.fillStyle = os.tlsActive ? '#5ce1e6' : '#8da2cc';
+    ctx.fillText(os.tlsActive ? 'ZCLAW:TX' : 'WiFi', 175, 9);
+    ctx.strokeStyle = '#9db2d9';
+    ctx.strokeRect(216, 3.5, 16, 6);
+    ctx.fillStyle = '#5ef29d';
+    ctx.fillRect(217.5, 5, 11, 3);
+  }
+
+  function drawHomeXMB() {
+    os.catVisual += (os.catIdx - os.catVisual) * 0.22;
+    os.itemVisual += (os.itemIdx - os.itemVisual) * 0.25;
+
+    const lg = ctx.createLinearGradient(0, 0, 155, 0);
+    lg.addColorStop(0, 'rgba(8,12,24,0.58)');
+    lg.addColorStop(1, 'rgba(8,12,24,0)');
+    ctx.fillStyle = lg;
+    ctx.fillRect(0, 13, 155, H - 13);
+
+    ctx.font = 'bold 8px Consolas, monospace';
+    CATEGORIES.forEach((cat, i) => {
+      const dx = (i - os.catVisual) * 44;
+      const x = 18 + dx;
+      if (x < -30 || x > 150) return;
+      const active = i === os.catIdx;
+      ctx.fillStyle = active ? '#ffffff' : 'rgba(185,205,240,0.45)';
+      ctx.fillText(cat.name, x, 28);
+      if (active) {
+        ctx.fillStyle = '#5ce1e6';
+        ctx.fillRect(x, 31, ctx.measureText(cat.name).width, 1.5);
+      }
+    });
+
+    const items = CATEGORIES[os.catIdx].items;
+    items.forEach((item, j) => {
+      const dy = (j - os.itemVisual) * 23;
+      const y = 62 + dy;
+      if (y < 36 || y > H - 10) return;
+      const active = j === os.itemIdx;
+      if (active) {
+        ctx.fillStyle = 'rgba(92, 225, 230, 0.16)';
+        roundRect(8, y - 10, 126, 20, 4);
+        ctx.fill();
+        ctx.fillStyle = '#5ce1e6';
+        ctx.fillRect(8, y - 8, 2, 16);
+      }
+      ctx.font = active ? 'bold 9px Consolas, monospace' : '8px Consolas, monospace';
+      ctx.fillStyle = active ? '#ffffff' : 'rgba(205,220,248,0.55)';
+      ctx.fillText(item.title, 15, y);
+      if (active) {
+        ctx.font = '6.5px Consolas, monospace';
+        ctx.fillStyle = '#9fd9e8';
+        ctx.fillText(item.desc, 15, y + 8);
+      }
+    });
+
+    ctx.font = '6.5px Consolas, monospace';
+    ctx.fillStyle = 'rgba(210,225,255,0.55)';
+    ctx.fillText('[Tab]3D  [M]Music  [/]zclaw', 8, H - 5);
+  }
+
+  function drawStage3DOverlay() {
+    ctx.font = 'bold 8px Consolas, monospace';
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillText('3D STAGE (AYATSURI)', 8, 25);
+    ctx.font = '6.5px Consolas, monospace';
+    ctx.fillStyle = 'rgba(180,225,255,0.7)';
+    ctx.fillText('Drag or ←/→ to orbit  [Esc/Tab] Home  [M] Music', 8, H - 5);
+  }
+
+  function drawEpubReader() {
+    ctx.fillStyle = '#14171f';
+    ctx.fillRect(0, 13, W, H - 13);
+
+    const p = epub.pages[epub.page];
+    ctx.fillStyle = '#1f2533';
+    ctx.fillRect(0, 13, W, 13);
+    ctx.font = 'bold 7.5px "Yu Gothic UI", sans-serif';
+    ctx.fillStyle = '#7ad9e8';
+    ctx.fillText(p.ch, 6, 22);
+    ctx.fillStyle = '#8b97b5';
+    ctx.fillText(`${epub.page + 1}/${epub.pages.length}`, W - 22, 22);
+
+    p.lines.forEach((line, idx) => {
+      if (line.startsWith('  ')) {
+        ctx.fillStyle = '#5ef29d';
+        ctx.font = '8px Consolas, monospace';
+      } else {
+        ctx.fillStyle = '#e5ebf7';
+        ctx.font = '8.5px "Yu Gothic UI", sans-serif';
+      }
+      ctx.fillText(line, 8, 39 + idx * 10.5);
+    });
+
+    drawAvatar2D(0.48);
+
+    ctx.font = '6.5px Consolas, monospace';
+    ctx.fillStyle = '#7a87a6';
+    ctx.fillText('←/→ Page   [M] Music HUD   [Esc] Home', 8, H - 4);
+  }
+
+  function drawAgentConsole() {
+    ctx.fillStyle = 'rgba(10, 14, 24, 0.84)';
+    ctx.fillRect(0, 13, W, H - 13);
+
+    ctx.font = 'bold 7.5px Consolas, monospace';
+    ctx.fillStyle = '#5ce1e6';
+    ctx.fillText('ZCLAW // QUICKJS HARDWARE SANDBOX', 6, 24);
+
+    const recent = agentView.history.slice(-6);
+    let y = 37;
+    ctx.font = '7.5px "Yu Gothic UI", Consolas, monospace';
+    for (const h of recent) {
+      ctx.fillStyle = h.role === 'user' ? '#ffd166' : h.role === 'ai' ? '#eef4ff' : '#7b8eb5';
+      const prefix = h.role === 'user' ? '> ' : h.role === 'ai' ? '★ ' : '# ';
+      ctx.fillText(prefix + h.text, 6, y, 178);
+      y += 13;
+    }
+
+    drawAvatar2D(0.72);
+    ctx.font = '6.5px Consolas, monospace';
+    ctx.fillStyle = '#7a87a6';
+    ctx.fillText('Use prompt bar below or [/]   [Esc] Home', 6, H - 4);
+  }
+
+  function drawMusicOverlay() {
+    const targetY = os.musicHud ? 14 : -38;
+    os.musicHudY += (targetY - os.musicHudY) * 0.22;
+    if (os.musicHudY < -34) return;
+
+    const y = os.musicHudY;
+    ctx.save();
+    ctx.fillStyle = 'rgba(14, 18, 32, 0.92)';
+    roundRect(8, y, W - 16, 30, 6);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 126, 182, 0.7)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    const tr = TRACKS[audio.trackIdx];
+    ctx.font = 'bold 8px Consolas, monospace';
+    ctx.fillStyle = '#fff';
+    ctx.fillText(`${audio.playing ? '▶' : '❚❚'} ${tr.name}`, 15, y + 11);
+    ctx.font = '6.5px Consolas, monospace';
+    ctx.fillStyle = '#ff9ecb';
+    ctx.fillText(`${tr.artist}  VOL:${Math.round(audio.volume * 100)}%`, 15, y + 21);
+
+    for (let i = 0; i < 10; i++) {
+      const bh = audio.playing ? Math.max(2, (Math.sin(performance.now() * 0.015 + i * 1.1) * 0.5 + 0.5) * 14 * (0.4 + audio.level)) : 2;
+      ctx.fillStyle = i % 2 === 0 ? '#5ce1e6' : '#ff7eb6';
+      ctx.fillRect(166 + i * 5.5, y + 23 - bh, 3.5, bh);
+    }
+
+    const prog = (audio.posSec % 60) / 60;
+    ctx.fillStyle = 'rgba(255,255,255,0.14)';
+    ctx.fillRect(15, y + 25, 142, 2);
+    ctx.fillStyle = '#5ce1e6';
+    ctx.fillRect(15, y + 25, 142 * prog, 2);
+    ctx.restore();
+  }
+
+  function drawToast() {
+    if (os.toastTimer <= 0 || !os.lastToast) return;
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 72, 108, 0.92)';
+    roundRect(22, H - 22, W - 44, 15, 4);
+    ctx.fill();
+    ctx.font = 'bold 7.5px Consolas, monospace';
+    ctx.fillStyle = '#fff';
+    ctx.fillText(os.lastToast, 30, H - 12);
+    ctx.restore();
+  }
+
+  let lastTs = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - lastTs) / 1000);
+    lastTs = now;
+    const t = now * 0.001;
+
+    tickAudio(dt);
+    updateAvatarPhysics(dt);
+
+    if (os.probeRegistered) {
+      os.probeTimer -= dt;
+      if (os.probeTimer <= 0) {
+        os.probeTimer = 5.0;
+        const temp = (24.0 + Math.random() * 1.4).toFixed(1);
+        document.getElementById('groveLed').style.background = '#c792ea';
+        os.qjsRunning = true;
+        updateDramUI();
+        addLog('PROBE', `cron[gpio1_temp] wakeup -> GPIO1=${temp}°C (9ms, QJS freed)`, 'log-qjs');
+        setTimeout(() => {
+          os.qjsRunning = false;
+          document.getElementById('groveLed').style.background = '#48f5a7';
+          updateDramUI();
+        }, 350);
+      }
+    }
+    if (os.toastTimer > 0) os.toastTimer -= dt;
+
+    ctx.clearRect(0, 0, W, H);
+
+    if (os.screen === 'stage3d') {
+      renderThree(t);
+      drawStage3DOverlay();
+    } else if (os.screen === 'epub') {
+      drawEpubReader();
+    } else if (os.screen === 'agent') {
+      drawBackground(t);
+      drawAgentConsole();
+    } else {
+      drawBackground(t);
+      drawAvatar2D(1.0);
+      drawHomeXMB();
+    }
+
+    drawStatusBar();
+    drawMusicOverlay();
+    drawToast();
+
+    const [cTop, cMid, cBot] = skyColors(os.solarHour);
+    document.getElementById('screenWrap').style.background = `linear-gradient(180deg, ${cTop}, ${cMid} 55%, ${cBot})`;
+
+    requestAnimationFrame(frame);
+  }
+
+  initThree();
+  updateDramUI();
+  addLog('BOOT', 'CLAWPUTER-ADV OS Mock initialized (240x135)', 'log-ok');
+  addLog('INFO', 'Keys: Arrows/Enter/Esc, [M] Music HUD, [Tab] 3D Stage, [Space] Poke', 'log-sys');
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

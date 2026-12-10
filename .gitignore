@@ -1,0 +1,17 @@
+# ESP-IDF build artifacts
+build/
+build_*/
+sdkconfig
+sdkconfig.old
+managed_components/
+
+# Cache & logs
+.cache/
+*.log
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.clangd/
+compile_commands.json
