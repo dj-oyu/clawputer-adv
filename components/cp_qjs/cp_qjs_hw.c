@@ -6,11 +6,13 @@
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "sdkconfig.h"
 #endif
 
 /* Stateful virtual register bank used on host tests and QEMU (and for I2C/ADC fallback). */
 static uint8_t s_sim_level[49];
+static uint32_t s_sim_pwm_us[49];
 static uint8_t s_sim_i2c_regs[256];
 static bool s_sim_inited = false;
 
@@ -19,6 +21,7 @@ static void ensure_sim_init(void) {
         return;
     }
     memset(s_sim_level, 0, sizeof(s_sim_level));
+    memset(s_sim_pwm_us, 0, sizeof(s_sim_pwm_us));
     memset(s_sim_i2c_regs, 0, sizeof(s_sim_i2c_regs));
     /* BME280 chip ID register 0xD0 -> 0x60 */
     s_sim_i2c_regs[0xD0] = 0x60u;
@@ -117,7 +120,83 @@ static bool hw_gpio_pwm(int pin, uint32_t freq_hz, uint8_t duty_pct, void *user)
 #else
     ensure_sim_init();
     s_sim_level[pin] = (duty_pct > 0u) ? 1u : 0u;
+    s_sim_pwm_us[pin] =
+        (uint32_t)(((uint64_t)1000000ULL * duty_pct) / ((uint64_t)freq_hz * 100ULL));
     return true;
+#endif
+}
+
+static bool hw_gpio_pwm_us(int pin, uint32_t freq_hz, uint32_t pulse_us, void *user) {
+    (void)user;
+    if (pin < 0 || pin > 48 || freq_hz == 0u || freq_hz > 40000u) {
+        return false;
+    }
+    uint32_t period_us = 1000000u / freq_hz;
+    if (period_us == 0u || pulse_us > period_us) {
+        return false;
+    }
+#if defined(ESP_PLATFORM) && !defined(CONFIG_CLAWPUTER_QEMU)
+    ledc_timer_config_t tcfg = {
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .duty_resolution = LEDC_TIMER_14_BIT,
+        .timer_num = LEDC_TIMER_1,
+        .freq_hz = freq_hz,
+        .clk_cfg = LEDC_AUTO_CLK,
+    };
+    if (ledc_timer_config(&tcfg) != ESP_OK) {
+        return false;
+    }
+    uint32_t duty = (uint32_t)(((uint64_t)pulse_us * 16383ULL) / (uint64_t)period_us);
+    ledc_channel_config_t ccfg = {
+        .gpio_num = pin,
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .channel = LEDC_CHANNEL_1,
+        .intr_type = LEDC_INTR_DISABLE,
+        .timer_sel = LEDC_TIMER_1,
+        .duty = duty,
+        .hpoint = 0,
+    };
+    return ledc_channel_config(&ccfg) == ESP_OK;
+#else
+    ensure_sim_init();
+    s_sim_level[pin] = (pulse_us > 0u) ? 1u : 0u;
+    s_sim_pwm_us[pin] = pulse_us;
+    return true;
+#endif
+}
+
+static int32_t hw_gpio_pulse_in(int pin, int level, uint32_t timeout_us, void *user) {
+    (void)user;
+    if (pin < 0 || pin > 48) {
+        return -1;
+    }
+#if defined(ESP_PLATFORM) && !defined(CONFIG_CLAWPUTER_QEMU)
+    int target = level ? 1 : 0;
+    int64_t deadline = esp_timer_get_time() + (int64_t)timeout_us;
+    /* Wait for any previous pulse of target level to end */
+    while (gpio_get_level((gpio_num_t)pin) == target) {
+        if (esp_timer_get_time() >= deadline) {
+            return 0;
+        }
+    }
+    /* Wait for pulse to start */
+    while (gpio_get_level((gpio_num_t)pin) != target) {
+        if (esp_timer_get_time() >= deadline) {
+            return 0;
+        }
+    }
+    int64_t t0 = esp_timer_get_time();
+    while (gpio_get_level((gpio_num_t)pin) == target) {
+        if (esp_timer_get_time() >= deadline) {
+            return 0;
+        }
+    }
+    return (int32_t)(esp_timer_get_time() - t0);
+#else
+    (void)level;
+    (void)timeout_us;
+    ensure_sim_init();
+    return (int32_t)s_sim_pwm_us[pin];
 #endif
 }
 
@@ -190,6 +269,12 @@ void cp_qjs_default_hw_opts(cp_qjs_opts_t *opts) {
     }
     if (!opts->gpio_pwm) {
         opts->gpio_pwm = hw_gpio_pwm;
+    }
+    if (!opts->gpio_pwm_us) {
+        opts->gpio_pwm_us = hw_gpio_pwm_us;
+    }
+    if (!opts->gpio_pulse_in) {
+        opts->gpio_pulse_in = hw_gpio_pulse_in;
     }
     if (!opts->i2c_scan) {
         opts->i2c_scan = hw_i2c_scan;

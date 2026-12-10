@@ -245,6 +245,58 @@ static void test_i2c_scan_read_write_and_guard(void) {
     CHECK(cp_safety_ok(&w), "safety holds");
 }
 
+static uint64_t mock_now_ms_virtual(void *user) {
+    mock_hw_t *hw = (mock_hw_t *)user;
+    return hw->fake_ms;
+}
+
+static void mock_sleep_ms_virtual(uint32_t ms, void *user) {
+    mock_hw_t *hw = (mock_hw_t *)user;
+    hw->fake_ms += ms;
+}
+
+static void test_promise_sleep_timers_and_pwm_us_pulse_in(void) {
+    cp_world_t w;
+    cp_init(&w);
+    CHECK(cp_apply(&w, (cp_event_t){CP_EV_OPEN_NOTE, 0, 0}), "enter note screen");
+
+    mock_hw_t hw = {-1, -1, 0, 1000};
+    cp_qjs_opts_t opts = {0};
+    opts.now_ms = mock_now_ms_virtual;
+    opts.sleep_ms = mock_sleep_ms_virtual;
+    opts.timeout_ms = 2000u;
+    opts.user = &hw;
+
+    /* Async servo sweep using generic pwmUs + sleep + concurrent setInterval monitor + pulseIn */
+    cp_qjs_result_t r;
+    bool ok =
+        cp_qjs_eval(&w, CP_QJS_NOTE,
+                    "(async () => {"
+                    "  const seen = [];"
+                    "  const id = setInterval(() => { seen.push(gpio.pulseIn(1, 1, 30000)); }, 25);"
+                    "  for (const us of [500, 1500, 2500]) {"
+                    "    gpio.pwmUs(1, 50, us);"
+                    "    await sleep(30);"
+                    "  }"
+                    "  clearInterval(id);"
+                    "  return seen.join(',');"
+                    "})()",
+                    &opts, &r);
+    CHECK(ok, "async pwmUs + sleep + setInterval + pulseIn must succeed");
+    CHECK(strcmp(r.value, "500,1500,2500") == 0, "concurrent interval observed exact pulse widths");
+    CHECK(w.qjs == CP_QJS_NONE, "VM freed after async completion");
+    CHECK(cp_safety_ok(&w), "safety holds");
+
+    /* Rejected Promise surfaces as error */
+    ok = cp_qjs_eval(&w, CP_QJS_NOTE, "Promise.reject(new Error('boom'))", &opts, &r);
+    CHECK(!ok && strstr(r.error, "boom") != NULL, "rejected promise reports error");
+
+    /* pwmUs on internal LCD pin 37 MUST be blocked */
+    ok = cp_qjs_eval(&w, CP_QJS_NOTE, "gpio.pwmUs(37, 50, 1500)", &opts, &r);
+    CHECK(!ok && strstr(r.error, "EACCES") != NULL, "pwmUs on internal pin 37 blocked");
+    CHECK(cp_safety_ok(&w), "safety holds");
+}
+
 int main(void) {
     printf("cp_qjs host tests (upstream QuickJS-ng v0.18.0):\n");
     RUN_TEST(test_basic_eval_and_zero_resident);
@@ -255,6 +307,7 @@ int main(void) {
     RUN_TEST(test_sys_info_pins_and_battery);
     RUN_TEST(test_gpio_full_api_and_guard_policies);
     RUN_TEST(test_i2c_scan_read_write_and_guard);
+    RUN_TEST(test_promise_sleep_timers_and_pwm_us_pulse_in);
     printf("\nSummary: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
