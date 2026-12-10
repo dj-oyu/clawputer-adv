@@ -3,12 +3,14 @@
 #include "cp_net.h"
 #include "cp_note.h"
 #include "cp_qjs.h"
+#include "cp_storage.h"
 #include "cp_ui.h"
 #include "ime_core.h"
 
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
 #include "esp_heap_caps.h"
+#include "esp_partition.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
@@ -83,25 +85,36 @@ static const char *guard_name(cp_guard_policy_t g) {
     }
 }
 
+static cp_note_t g_note;
+static cp_audio_t g_audio;
+static cp_audio_codec_t g_codec = CP_CODEC_MP3;
+static ime_t g_ime;
+static skk_dict_t g_skk_dict;
+static esp_partition_mmap_handle_t g_skk_mmap = 0;
+static volatile bool g_fb_stream = false;
+
 static void emit_state(const char *tag, bool applied, const cp_world_t *w) {
     size_t free_b = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     size_t largest_b = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     char out[512];
-    int len = snprintf(out, sizeof(out),
-                       "CPJSON:{\"tag\":\"%s\",\"applied\":%s,\"safety\":%s,"
-                       "\"heap_free\":%u,\"heap_largest\":%u,\"model_dram_kb\":%d,"
-                       "\"screen\":\"%s\",\"ext_lcd\":%s,\"scene\":\"%s\","
-                       "\"wifi_on\":%s,\"music\":\"%s\",\"music_hud\":%s,"
-                       "\"guard\":\"%s\",\"endpoints\":%d,\"active_ep\":%d,"
-                       "\"note_cells\":%d,\"note_cursor\":%d,\"probes\":%d,"
-                       "\"tls\":%s,\"qjs\":%d,\"pin_blocked\":%d}\n",
-                       tag, applied ? "true" : "false", cp_safety_ok(w) ? "true" : "false",
-                       (unsigned)free_b, (unsigned)largest_b, cp_dram_used_kb(w),
-                       screen_name(w->screen), w->ext_lcd ? "true" : "false", scene_name(w->scene),
-                       w->wifi_on ? "true" : "false", music_name(w->music),
-                       w->music_hud ? "true" : "false", guard_name(w->guard), w->endpoints_count,
-                       w->active_endpoint, w->note_cells, w->note_cursor, w->probes_active,
-                       w->tls_active ? "true" : "false", (int)w->qjs, w->pin_blocked_count);
+    int len =
+        snprintf(out, sizeof(out),
+                 "CPJSON:{\"tag\":\"%s\",\"applied\":%s,\"safety\":%s,"
+                 "\"heap_free\":%u,\"heap_largest\":%u,\"model_dram_kb\":%d,"
+                 "\"screen\":\"%s\",\"ext_lcd\":%s,\"scene\":\"%s\","
+                 "\"wifi_on\":%s,\"music\":\"%s\",\"music_hud\":%s,"
+                 "\"guard\":\"%s\",\"endpoints\":%d,\"active_ep\":%d,"
+                 "\"note_cells\":%d,\"note_cursor\":%d,\"probes\":%d,"
+                 "\"tls\":%s,\"qjs\":%d,\"pin_blocked\":%d,"
+                 "\"jp_font\":%s,\"lfs_ready\":%s,\"ime_on\":%s}\n",
+                 tag, applied ? "true" : "false", cp_safety_ok(w) ? "true" : "false",
+                 (unsigned)free_b, (unsigned)largest_b, cp_dram_used_kb(w), screen_name(w->screen),
+                 w->ext_lcd ? "true" : "false", scene_name(w->scene), w->wifi_on ? "true" : "false",
+                 music_name(w->music), w->music_hud ? "true" : "false", guard_name(w->guard),
+                 w->endpoints_count, w->active_endpoint, w->note_cells, w->note_cursor,
+                 w->probes_active, w->tls_active ? "true" : "false", (int)w->qjs,
+                 w->pin_blocked_count, cp_ui_has_jp_font() ? "true" : "false",
+                 cp_storage_ready() ? "true" : "false", ime_on(&g_ime) ? "true" : "false");
     if (len > 0) {
         printf("%s", out);
         fflush(stdout);
@@ -145,11 +158,37 @@ static const ev_map_t EV_MAP[] = {
     {"ATTEMPT_PIN", CP_EV_ATTEMPT_PIN},
 };
 
-static cp_note_t g_note;
-static cp_audio_t g_audio;
-static cp_audio_codec_t g_codec = CP_CODEC_MP3;
-static ime_t g_ime;
-static volatile bool g_fb_stream = false;
+static void sync_ime_to_ui(void) {
+    cp_ui_ime_state_t st;
+    memset(&st, 0, sizeof(st));
+    st.ready = ime_ready(&g_ime);
+    st.on = ime_on(&g_ime);
+    st.mode = ime_mode(&g_ime);
+    size_t plen = 0u;
+    const char *pre = ime_preedit(&g_ime, &plen);
+    if (pre && plen > 0u) {
+        size_t copy = plen < sizeof(st.preedit) - 1u ? plen : sizeof(st.preedit) - 1u;
+        memcpy(st.preedit, pre, copy);
+        st.preedit[copy] = '\0';
+    }
+    int nc = ime_cand_count(&g_ime);
+    if (nc > 4) {
+        nc = 4;
+    }
+    st.cand_count = nc;
+    st.sel = ime_sel(&g_ime);
+    for (int i = 0; i < nc; i++) {
+        size_t clen = 0u;
+        const char *cs = ime_cand(&g_ime, i, &clen);
+        if (cs && clen > 0u) {
+            size_t copy = clen < sizeof(st.cands[i]) - 1u ? clen : sizeof(st.cands[i]) - 1u;
+            memcpy(st.cands[i], cs, copy);
+            st.cands[i][copy] = '\0';
+        }
+    }
+    ime_view_clear(&g_ime);
+    cp_ui_sync_ime(&st);
+}
 
 static void emu_strip_cb(int x, int y, int w, int h, const uint16_t *rgb565, void *user) {
     (void)user;
@@ -381,6 +420,120 @@ static void handle_line(cp_world_t *w, char *line) {
         emit_state("NOTE_SET", ok, w);
         return;
     }
+    if (strcmp(cmd, "NOTE_SET_B64") == 0 && n >= 2) {
+        /* Format: NOTE_SET_B64 <idx> <base64_utf8> */
+        char *p = line;
+        while (*p && *p != ' ') {
+            p++;
+        }
+        while (*p == ' ') {
+            p++;
+        }
+        while (*p && *p != ' ') {
+            p++;
+        }
+        while (*p == ' ') {
+            p++;
+        }
+        char decoded[CP_NOTE_MAX_SOURCE];
+        bool overflow = false;
+        b64_decode(p, decoded, sizeof(decoded), &overflow);
+        while (g_note.count <= a0 && g_note.count < CP_NOTE_MAX_CELLS) {
+            if (cp_note_add_cell(&g_note, w, "") < 0) {
+                break;
+            }
+        }
+        bool ok = !overflow && cp_note_set_cell(&g_note, a0, decoded);
+        cp_ui_sync(w, &g_note);
+        emit_state("NOTE_SET_B64", ok, w);
+        return;
+    }
+    if (strcmp(cmd, "NOTE_SAVE") == 0) {
+        char name[32] = "default";
+        (void)sscanf(line, "%*31s %31s", name);
+        char path[64];
+        bool ok = cp_storage_ready() && cp_storage_note_path(name, path, sizeof(path)) &&
+                  cp_note_save_file(&g_note, path);
+        size_t total_b = 0u;
+        size_t used_b = 0u;
+        (void)cp_storage_info(&total_b, &used_b);
+        printf("CPJSON:{\"tag\":\"NOTE_SAVE\",\"applied\":%s,\"name\":\"%s\","
+               "\"fs_used\":%u,\"fs_total\":%u,\"note_cells\":%d,\"safety\":%s}\n",
+               ok ? "true" : "false", name, (unsigned)used_b, (unsigned)total_b, g_note.count,
+               cp_safety_ok(w) ? "true" : "false");
+        fflush(stdout);
+        return;
+    }
+    if (strcmp(cmd, "NOTE_LOAD") == 0) {
+        char name[32] = "default";
+        (void)sscanf(line, "%*31s %31s", name);
+        char path[64];
+        bool ok = cp_storage_ready() && cp_storage_note_path(name, path, sizeof(path)) &&
+                  cp_note_load_file(&g_note, w, path);
+        if (ok) {
+            cp_ui_sync(w, &g_note);
+        }
+        char esc0[128] = "";
+        if (ok && g_note.count > 0) {
+            json_escape(g_note.cells[0].source, esc0, sizeof(esc0));
+        }
+        printf("CPJSON:{\"tag\":\"NOTE_LOAD\",\"applied\":%s,\"name\":\"%s\","
+               "\"note_cells\":%d,\"note_cursor\":%d,\"cell0\":\"%s\",\"safety\":%s}\n",
+               ok ? "true" : "false", name, g_note.count, g_note.cursor, esc0,
+               cp_safety_ok(w) ? "true" : "false");
+        fflush(stdout);
+        return;
+    }
+    if (strcmp(cmd, "IME_TOGGLE") == 0) {
+        (void)ime_feed(&g_ime, "\0ime", 4u);
+        sync_ime_to_ui();
+        emit_state("IME_TOGGLE", true, w);
+        return;
+    }
+    if (strcmp(cmd, "IME_KEY") == 0) {
+        char *p = line;
+        while (*p && *p != ' ') {
+            p++;
+        }
+        if (*p == ' ') {
+            p++;
+        }
+        char committed[128] = "";
+        size_t comm_len = 0u;
+        for (size_t k = 0u; p[k] != '\0'; k++) {
+            ime_disp_t d = ime_feed(&g_ime, &p[k], 1u);
+            if (d == IME_TEXT) {
+                size_t tlen = 0u;
+                const char *txt = ime_text(&g_ime, &tlen);
+                if (txt && tlen > 0u) {
+                    cp_note_append_text(&g_note, g_note.cursor, txt, tlen);
+                    size_t room = sizeof(committed) - 1u - comm_len;
+                    size_t cpy = tlen < room ? tlen : room;
+                    memcpy(committed + comm_len, txt, cpy);
+                    comm_len += cpy;
+                    committed[comm_len] = '\0';
+                }
+            } else if (d == IME_PASS) {
+                cp_note_append_text(&g_note, g_note.cursor, &p[k], 1u);
+            }
+        }
+        cp_ui_sync(w, &g_note);
+        sync_ime_to_ui();
+        size_t pre_len = 0u;
+        const char *pre = ime_preedit(&g_ime, &pre_len);
+        char esc_pre[128];
+        char esc_comm[128];
+        char esc_cell[256];
+        json_escape(pre ? pre : "", esc_pre, sizeof(esc_pre));
+        json_escape(committed, esc_comm, sizeof(esc_comm));
+        json_escape(g_note.cells[g_note.cursor].source, esc_cell, sizeof(esc_cell));
+        printf("CPJSON:{\"tag\":\"IME_KEY\",\"applied\":true,\"ime_on\":%s,"
+               "\"preedit\":\"%s\",\"committed\":\"%s\",\"cell\":\"%s\",\"safety\":%s}\n",
+               ime_on(&g_ime) ? "true" : "false", esc_pre, esc_comm, esc_cell,
+               cp_safety_ok(w) ? "true" : "false");
+        fflush(stdout);
+        return;
+    }
     if (strcmp(cmd, "NOTE_EVAL") == 0 && n >= 2) {
         cp_qjs_result_t res;
         memset(&res, 0, sizeof(res));
@@ -429,6 +582,26 @@ void app_main(void) {
     cp_note_init(&g_note);
     cp_audio_init(&g_audio);
     ime_init(&g_ime);
+    memset(&g_skk_dict, 0, sizeof(g_skk_dict));
+    const esp_partition_t *skk_p =
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "skk_dict");
+    const void *skk_ptr = NULL;
+    if (skk_p && esp_partition_mmap(skk_p, 0, skk_p->size, ESP_PARTITION_MMAP_DATA, &skk_ptr,
+                                    &g_skk_mmap) == ESP_OK) {
+        skk_blob_t blob = {(const uint8_t *)skk_ptr, skk_p->size};
+        if (skk_dict_open(&g_skk_dict, blob, SKK_OPEN_VERIFY) != SKK_OK) {
+            memset(&g_skk_dict, 0, sizeof(g_skk_dict));
+        }
+    }
+    /* Always attach g_skk_dict so romaji->kana works even before skk_dict.bin is flashed */
+    ime_attach(&g_ime, &g_skk_dict);
+
+    if (cp_storage_init() == ESP_OK) {
+        char def_path[64];
+        if (cp_storage_note_path("default", def_path, sizeof(def_path))) {
+            (void)cp_note_load_file(&g_note, &world, def_path);
+        }
+    }
     cp_net_init();
 
     esp_lcd_panel_handle_t panel = NULL;

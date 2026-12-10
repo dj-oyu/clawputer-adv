@@ -35,6 +35,8 @@ const char *cp_note_code_body(const cp_note_cell_t *cell);
 
 int cp_note_add_cell(cp_note_t *n, cp_world_t *w, const char *source);
 bool cp_note_set_cell(cp_note_t *n, int idx, const char *source);
+bool cp_note_append_text(cp_note_t *n, int idx, const char *utf8, size_t len);
+bool cp_note_backspace(cp_note_t *n, int idx);
 bool cp_note_move_cursor(cp_note_t *n, cp_world_t *w, int delta);
 
 /* Evaluate target_idx using Option A (top-down replay of code cells 0..target_idx
@@ -46,6 +48,13 @@ bool cp_note_eval_cell(cp_note_t *n, cp_world_t *w, int target_idx, bool advance
 
 /* Format notebook (source + immutable => outputs) for AI sharing (Ctrl+A). */
 size_t cp_note_export_text(const cp_note_t *n, char *buf, size_t buf_size);
+
+/* Lossless UTF-8 notebook serialization (.cpnote v1) and POSIX file persistence
+ * (works on host temp files and ESP32-S3 LittleFS /lfs/notes/<name>.cpnote). */
+size_t cp_note_serialize(const cp_note_t *n, char *buf, size_t buf_size);
+bool cp_note_deserialize(cp_note_t *n, cp_world_t *w, const char *data, size_t len);
+bool cp_note_save_file(const cp_note_t *n, const char *path);
+bool cp_note_load_file(cp_note_t *n, cp_world_t *w, const char *path);
 
 #ifdef __cplusplus
 }

@@ -1,13 +1,22 @@
 #include "cp_ui.h"
 
+#include "esp_log.h"
+#include "esp_partition.h"
 #include "mu.h"
+#include "skk_core.h"
 
 #include <stdio.h>
 #include <string.h>
 
+static const char *TAG = "cp_ui";
 static cp_world_t s_world;
 static cp_note_t s_note;
+static cp_ui_ime_state_t s_ime;
 static mu_obj_t *s_screen = NULL;
+static bool s_has_ttf = false;
+static mu_font_t s_font_sm = 0;
+static mu_font_t s_font_md = 0;
+static esp_partition_mmap_handle_t s_font_mmap = 0;
 
 /* Compact 5x7 uppercase + digits + key symbols bitmap font (column-major, 5 bytes/glyph) */
 static const uint8_t *glyph5x7(char ch) {
@@ -134,6 +143,18 @@ static void draw_str(const mu_dc_t *dc, int x, int y, mu_color_t col, const char
     }
 }
 
+static void draw_text_utf8(const mu_dc_t *dc, int x, int y, bool medium, mu_color_t col,
+                           const char *s, int fallback_max_chars) {
+    if (!s || s[0] == '\0') {
+        return;
+    }
+    if (s_has_ttf) {
+        mu_draw_text(dc, x, y, medium ? s_font_md : s_font_sm, col, s);
+    } else {
+        draw_str(dc, x, y + (medium ? 2 : 1), col, s, fallback_max_chars);
+    }
+}
+
 static void draw_avatar_2d(const mu_dc_t *dc, int cx, int cy, bool peek_mode,
                            cp_notify_level_t notify) {
     /* Ears (cyan triangles) */
@@ -215,11 +236,18 @@ static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
     } else if (s_world.screen == CP_SCREEN_SIGNAGE) {
         title = "SIGNAGE // 3D";
     }
-    draw_str(dc, 6, 4, MU_RGB(0x5CE1E6), title, 20);
+    draw_text_utf8(dc, 6, 1, false, MU_RGB(0x5CE1E6), title, 20);
+
+    if (s_ime.on) {
+        mu_area_t badge = mu_rect(158, 1, 20, 12);
+        mu_rrect(dc, &badge, 3, 0x264A7A, 0x1A3359);
+        const char *mode_lbl = (s_ime.mode == SKK_MODE_KATA) ? "ア" : "あ";
+        draw_text_utf8(dc, 162, 1, false, MU_RGB(0xFFD166), s_has_ttf ? mode_lbl : "JP", 2);
+    }
 
     char dram_lbl[16];
     snprintf(dram_lbl, sizeof(dram_lbl), "%dK", cp_dram_used_kb(&s_world));
-    draw_str(dc, 196, 4, MU_RGB(0x5EF29D), dram_lbl, 6);
+    draw_text_utf8(dc, 198, 1, false, MU_RGB(0x5EF29D), dram_lbl, 6);
     if (s_world.music == CP_MUSIC_PLAYING) {
         mu_area_t dot = mu_rect(184, 5, 5, 5);
         mu_fill(dc, &dot, MU_RGB(0x5EF29D));
@@ -237,43 +265,72 @@ static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
             if (i == 2) {
                 mu_rrect(dc, &card, 4, 0x20355E, 0x162442);
                 mu_rrect_border(dc, &card, 4, 1, MU_RGB(0x5CE1E6));
-                draw_str(dc, 16, 29 + i * 26, MU_RGB(0xFFFFFF), ITEMS[i], 18);
+                draw_text_utf8(dc, 16, 26 + i * 26, true, MU_RGB(0xFFFFFF), ITEMS[i], 18);
             } else {
                 mu_fill_opa(dc, &card, MU_RGB(0x10182B), 160);
-                draw_str(dc, 16, 29 + i * 26, MU_RGB(0x9FB2D6), ITEMS[i], 18);
+                draw_text_utf8(dc, 16, 26 + i * 26, true, MU_RGB(0x9FB2D6), ITEMS[i], 18);
             }
         }
         draw_avatar_2d(dc, 196, 70, false, s_world.notify);
     } else if (s_world.screen == CP_SCREEN_NOTE) {
         /* Quiet translucent notebook sheet + cells with = code gutter & immutable => output */
-        mu_area_t sheet = mu_rect(6, 18, 192, 112);
+        bool show_ime = s_ime.on && (s_ime.preedit[0] != '\0' || s_ime.cand_count > 0);
+        int sheet_h = show_ime ? 84 : 112;
+        mu_area_t sheet = mu_rect(6, 18, 192, sheet_h);
         mu_fill_opa(dc, &sheet, MU_RGB(0x0D1324), 210);
         mu_rrect_border(dc, &sheet, 4, 1, MU_RGB(0x2D406B));
 
-        int y = 23;
-        for (int i = 0; i < s_note.count && y < 118; i++) {
+        int row_h = s_has_ttf ? 13 : 11;
+        int max_y = 18 + sheet_h - row_h;
+        int y = 21;
+        int start_idx = 0;
+        if (s_note.cursor >= 4) {
+            start_idx = s_note.cursor - 3;
+        }
+        for (int i = start_idx; i < s_note.count && y <= max_y; i++) {
             const cp_note_cell_t *c = &s_note.cells[i];
             bool is_code = cp_note_is_code_cell(c);
             bool active = (i == s_note.cursor);
+            int cell_h = c->has_output ? (row_h * 2 + 1) : (row_h + 1);
             if (active) {
-                mu_area_t hi = mu_rect(9, y - 2, 186, c->has_output ? 22 : 12);
+                mu_area_t hi = mu_rect(9, y - 1, 186, cell_h);
                 mu_fill_opa(dc, &hi, MU_RGB(0x1F355C), 160);
             }
             if (is_code) {
                 /* Distinct '=' gutter accent */
-                draw_str(dc, 11, y, MU_RGB(0x5CE1E6), "=", 1);
-                draw_str(dc, 19, y, MU_RGB(0xE8F1FF), cp_note_code_body(c), 28);
+                draw_text_utf8(dc, 11, y, false, MU_RGB(0x5CE1E6), "=", 1);
+                draw_text_utf8(dc, 20, y, false, MU_RGB(0xE8F1FF), cp_note_code_body(c), 28);
             } else {
-                draw_str(dc, 11, y, MU_RGB(0xFFD166), c->source, 30);
+                draw_text_utf8(dc, 11, y, false, MU_RGB(0xFFD166), c->source, 30);
             }
-            y += 11;
-            if (c->has_output && y < 122) {
+            y += row_h;
+            if (c->has_output && y <= max_y) {
                 mu_color_t out_col = c->output_is_error ? MU_RGB(0xFF5C77) : MU_RGB(0x5EF29D);
-                draw_str(dc, 14, y, out_col, "=>", 2);
-                draw_str(dc, 28, y, out_col, c->output, 26);
-                y += 11;
+                draw_text_utf8(dc, 14, y, false, out_col, "=>", 2);
+                draw_text_utf8(dc, 30, y, false, out_col, c->output, 26);
+                y += row_h;
             }
-            y += 3;
+            y += 2;
+        }
+        if (show_ime) {
+            mu_area_t bar_ime = mu_rect(6, 104, 192, 28);
+            mu_fill_opa(dc, &bar_ime, MU_RGB(0x121D36), 235);
+            mu_rrect_border(dc, &bar_ime, 4, 1, MU_RGB(0x5CE1E6));
+            if (s_ime.preedit[0] != '\0') {
+                draw_text_utf8(dc, 11, 105, false, MU_RGB(0xFFD166), s_ime.preedit, 28);
+                mu_hline(dc, 11, 120, 117, MU_RGB(0xFFD166));
+            }
+            int cx = 11;
+            for (int k = 0; k < s_ime.cand_count && k < 4 && cx < 182; k++) {
+                bool picked = (k == s_ime.sel);
+                if (picked) {
+                    mu_area_t sel_bg = mu_rect(cx - 2, 118, 42, 12);
+                    mu_fill_opa(dc, &sel_bg, MU_RGB(0x28558A), 210);
+                }
+                draw_text_utf8(dc, cx, 118, false, picked ? MU_RGB(0xFFFFFF) : MU_RGB(0x9FB2D6),
+                               s_ime.cands[k], 8);
+                cx += 44;
+            }
         }
         /* Avatar peeks from below the neck at bottom-right in Quiet mode */
         draw_avatar_2d(dc, 218, 124, true, s_world.notify);
@@ -282,8 +339,8 @@ static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
         mu_area_t sheet = mu_rect(8, 22, 184, 96);
         mu_fill_opa(dc, &sheet, MU_RGB(0x0D1324), 205);
         mu_rrect_border(dc, &sheet, 4, 1, MU_RGB(0x2D406B));
-        draw_str(dc, 16, 34, MU_RGB(0xE8F1FF), title, 24);
-        draw_str(dc, 16, 52, MU_RGB(0x9FB2D6), "MU ENGINE LIVE RGB565", 24);
+        draw_text_utf8(dc, 16, 34, true, MU_RGB(0xE8F1FF), title, 24);
+        draw_text_utf8(dc, 16, 52, false, MU_RGB(0x9FB2D6), "MU ENGINE LIVE RGB565", 24);
         draw_avatar_2d(dc, 214, s_world.screen == CP_SCREEN_SIGNAGE ? 78 : 124,
                        s_world.screen != CP_SCREEN_SIGNAGE, s_world.notify);
     }
@@ -306,7 +363,7 @@ esp_err_t cp_ui_init(esp_lcd_panel_handle_t panel, esp_lcd_panel_io_handle_t io,
     cfg.strip_rows = 15; /* 240 * 15 * 2 = 7.2 KiB x 2 strips = 14.4 KiB DRAM */
     cfg.task_core = 0;
     cfg.task_prio = 4;
-    cfg.task_stack = 4096;
+    cfg.task_stack = 6144;
     cfg.io = io;
     cfg.swap_bytes = swap_bytes;
     cfg.dcs = io ? MU_DCS_SPI : MU_DCS_NONE;
@@ -317,6 +374,22 @@ esp_err_t cp_ui_init(esp_lcd_panel_handle_t panel, esp_lcd_panel_io_handle_t io,
     }
 
     if (mu_lock(1000)) {
+        const esp_partition_t *fp =
+            esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "jp_font");
+        const void *ttf_ptr = NULL;
+        if (fp && esp_partition_mmap(fp, 0, fp->size, ESP_PARTITION_MMAP_DATA, &ttf_ptr,
+                                     &s_font_mmap) == ESP_OK) {
+            if (mu_font_add((const uint8_t *)ttf_ptr, fp->size, 11, &s_font_sm) == ESP_OK &&
+                mu_font_add((const uint8_t *)ttf_ptr, fp->size, 13, &s_font_md) == ESP_OK) {
+                s_has_ttf = true;
+                ESP_LOGI(TAG, "Mapped jp_font (%u bytes) via mu_ttf (11px/13px)",
+                         (unsigned)fp->size);
+            } else {
+                ESP_LOGW(TAG, "jp_font partition present but not a valid TrueType font");
+            }
+        } else {
+            ESP_LOGW(TAG, "jp_font partition unavailable; using built-in 5x7 fallback");
+        }
         s_screen = mu_screen_create();
         s_screen->flags |= MU_OPAQUE;
         s_screen->draw = draw_screen_cb;
@@ -337,6 +410,19 @@ void cp_ui_sync(const cp_world_t *w, const cp_note_t *note) {
         mu_unlock();
     }
 }
+
+void cp_ui_sync_ime(const cp_ui_ime_state_t *ime) {
+    if (!s_screen || !ime) {
+        return;
+    }
+    if (mu_lock(200)) {
+        s_ime = *ime;
+        mu_obj_invalidate(s_screen);
+        mu_unlock();
+    }
+}
+
+bool cp_ui_has_jp_font(void) { return s_has_ttf; }
 
 void cp_ui_invalidate_all(void) {
     if (!s_screen) {

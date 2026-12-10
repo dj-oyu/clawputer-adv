@@ -20,3 +20,7 @@ compile_commands.json
 experiments/api_discovery/runs/
 experiments/api_discovery/logs/
 experiments/api_discovery/.exp-models.json
+
+# Large binary assets (flashed into data partitions when present)
+assets/fonts/*.ttf
+assets/dict/*.bin

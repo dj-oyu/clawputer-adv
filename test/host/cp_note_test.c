@@ -92,11 +92,53 @@ static void test_export_text_includes_immutable_outputs(void) {
     CHECK(cp_safety_ok(&w), "safety holds");
 }
 
+static void test_serialize_and_file_persistence_utf8(void) {
+    cp_world_t w;
+    cp_note_t note;
+    cp_init(&w);
+    cp_note_init(&note);
+    CHECK(cp_apply(&w, (cp_event_t){CP_EV_OPEN_NOTE, 0, 0}), "open note");
+
+    /* Set UTF-8 Japanese text + append + UTF-8-aware backspace */
+    const char *jp = "# \xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E"; /* "# 日本語" */
+    CHECK(cp_note_set_cell(&note, 0, jp), "set UTF-8 cell 0");
+    CHECK(cp_note_append_text(&note, 0, "\xE3\x81\x82", 3u), "append UTF-8 'あ'");
+    CHECK(cp_note_backspace(&note, 0), "UTF-8 backspace removes whole 'あ'");
+    CHECK(strcmp(note.cells[0].source, jp) == 0, "cell 0 restored to '# 日本語'");
+
+    CHECK(cp_note_eval_cell(&note, &w, 1, false, NULL, NULL), "eval cell 1 -> 3300");
+    int err_idx = cp_note_add_cell(&note, &w, "= unknownVar + 1");
+    CHECK(err_idx == 3, "add error cell");
+    CHECK(!cp_note_eval_cell(&note, &w, 3, false, NULL, NULL), "error cell fails");
+
+    const char *tmp_path = "cp_note_roundtrip_test.cpnote";
+    CHECK(cp_note_save_file(&note, tmp_path), "save .cpnote file");
+
+    cp_note_t loaded;
+    cp_world_t w2;
+    cp_init(&w2);
+    cp_note_init(&loaded);
+    CHECK(cp_note_load_file(&loaded, &w2, tmp_path), "load .cpnote file");
+    remove(tmp_path);
+
+    CHECK(loaded.count == 4 && loaded.cursor == 3, "count and cursor restored");
+    CHECK(w2.note_cells == 4 && w2.note_cursor == 3, "cp_world synced on load");
+    CHECK(strcmp(loaded.cells[0].source, jp) == 0, "UTF-8 Japanese cell 0 roundtripped");
+    CHECK(loaded.cells[1].has_output && !loaded.cells[1].output_is_error &&
+              strcmp(loaded.cells[1].output, "3300") == 0,
+          "cell 1 immutable => 3300 restored");
+    CHECK(loaded.cells[3].has_output && loaded.cells[3].output_is_error &&
+              strstr(loaded.cells[3].output, "ReferenceError") != NULL,
+          "cell 3 error output restored");
+    CHECK(cp_safety_ok(&w2), "safety holds after load");
+}
+
 int main(void) {
     printf("cp_note host tests (cell notebook + Option A replay):\n");
     RUN_TEST(test_starter_replay_and_f5_vs_shift_enter);
     RUN_TEST(test_edit_code_cell_and_exception_output);
     RUN_TEST(test_export_text_includes_immutable_outputs);
+    RUN_TEST(test_serialize_and_file_persistence_utf8);
     printf("\nSummary: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
