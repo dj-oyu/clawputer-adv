@@ -233,6 +233,63 @@ static void emit_note_eval(int cell_idx, bool ok, const cp_qjs_result_t *res, co
     }
 }
 
+static size_t b64_decode(const char *src, char *dst, size_t dst_cap, bool *overflow) {
+    static const int8_t T[256] = {
+        ['A'] = 0,  ['B'] = 1,  ['C'] = 2,  ['D'] = 3,  ['E'] = 4,  ['F'] = 5,  ['G'] = 6,
+        ['H'] = 7,  ['I'] = 8,  ['J'] = 9,  ['K'] = 10, ['L'] = 11, ['M'] = 12, ['N'] = 13,
+        ['O'] = 14, ['P'] = 15, ['Q'] = 16, ['R'] = 17, ['S'] = 18, ['T'] = 19, ['U'] = 20,
+        ['V'] = 21, ['W'] = 22, ['X'] = 23, ['Y'] = 24, ['Z'] = 25, ['a'] = 26, ['b'] = 27,
+        ['c'] = 28, ['d'] = 29, ['e'] = 30, ['f'] = 31, ['g'] = 32, ['h'] = 33, ['i'] = 34,
+        ['j'] = 35, ['k'] = 36, ['l'] = 37, ['m'] = 38, ['n'] = 39, ['o'] = 40, ['p'] = 41,
+        ['q'] = 42, ['r'] = 43, ['s'] = 44, ['t'] = 45, ['u'] = 46, ['v'] = 47, ['w'] = 48,
+        ['x'] = 49, ['y'] = 50, ['z'] = 51, ['0'] = 52, ['1'] = 53, ['2'] = 54, ['3'] = 55,
+        ['4'] = 56, ['5'] = 57, ['6'] = 58, ['7'] = 59, ['8'] = 60, ['9'] = 61, ['+'] = 62,
+        ['/'] = 63,
+    };
+    size_t out = 0u;
+    uint32_t acc = 0u;
+    int bits = 0;
+    if (overflow) {
+        *overflow = false;
+    }
+    for (size_t i = 0u; src[i] != '\0' && src[i] != '='; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '+' || c == '/') {
+            acc = (acc << 6) | (uint32_t)T[c];
+            bits += 6;
+            if (bits >= 8) {
+                bits -= 8;
+                if (out + 1u < dst_cap) {
+                    dst[out++] = (char)((acc >> bits) & 0xFFu);
+                } else if (overflow) {
+                    *overflow = true;
+                }
+            }
+        }
+    }
+    dst[out] = '\0';
+    return out;
+}
+
+static void emit_qjs_eval(bool ok, const cp_qjs_result_t *res, const cp_world_t *w) {
+    size_t free_b = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t largest_b = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    char esc_val[384];
+    char esc_out[384];
+    const char *raw = ok ? res->value : res->error;
+    json_escape(raw, esc_val, sizeof(esc_val));
+    json_escape(res->stdout_buf, esc_out, sizeof(esc_out));
+    printf("CPJSON:{\"tag\":\"EVAL_B64\",\"applied\":%s,\"ok\":%s,\"safety\":%s,"
+           "\"elapsed_ms\":%u,\"qjs_mem\":%u,\"output\":\"%s\",\"stdout\":\"%s\","
+           "\"heap_free\":%u,\"heap_largest\":%u,\"pin_blocked\":%d}\n",
+           !res->rejected_by_core ? "true" : "false", ok ? "true" : "false",
+           cp_safety_ok(w) ? "true" : "false", (unsigned)res->elapsed_ms,
+           (unsigned)res->mem_used_bytes, esc_val, esc_out, (unsigned)free_b, (unsigned)largest_b,
+           w->pin_blocked_count);
+    fflush(stdout);
+}
+
 static void handle_line(cp_world_t *w, char *line) {
     char cmd[32] = {0};
     int a0 = 0;
@@ -270,6 +327,33 @@ static void handle_line(cp_world_t *w, char *line) {
         vTaskDelay(pdMS_TO_TICKS(60));
         g_fb_stream = prev;
         emit_state("FRAME", true, w);
+        return;
+    }
+    if (strcmp(cmd, "EVAL_B64") == 0) {
+        char *p = line;
+        while (*p && *p != ' ') {
+            p++;
+        }
+        while (*p == ' ') {
+            p++;
+        }
+        static char js_buf[4096];
+        bool overflow = false;
+        b64_decode(p, js_buf, sizeof(js_buf), &overflow);
+        if (overflow) {
+            cp_qjs_result_t err_res;
+            memset(&err_res, 0, sizeof(err_res));
+            snprintf(err_res.error, sizeof(err_res.error),
+                     "PayloadTooLarge: EVAL_B64 exceeds %u bytes", (unsigned)(sizeof(js_buf) - 1u));
+            emit_qjs_eval(false, &err_res, w);
+            return;
+        }
+        if (w->screen != CP_SCREEN_NOTE) {
+            cp_apply(w, (cp_event_t){CP_EV_OPEN_NOTE, 0, 0});
+        }
+        cp_qjs_result_t res;
+        bool ok = cp_qjs_eval(w, CP_QJS_NOTE, js_buf, NULL, &res);
+        emit_qjs_eval(ok, &res, w);
         return;
     }
     if (strcmp(cmd, "NOTE_SET") == 0 && n >= 2) {
@@ -353,20 +437,32 @@ void app_main(void) {
     }
     emit_state("ready", true, &world);
 
-    char buf[512];
+    static char buf[6000];
     size_t pos = 0;
+    bool line_overflow = false;
     while (1) {
         uint8_t ch = 0;
         int r = uart_read_bytes(UART_NUM_0, &ch, 1, pdMS_TO_TICKS(50));
         if (r == 1) {
             if (ch == '\n' || ch == '\r') {
-                if (pos > 0) {
+                if (line_overflow) {
+                    cp_qjs_result_t err_res;
+                    memset(&err_res, 0, sizeof(err_res));
+                    snprintf(err_res.error, sizeof(err_res.error),
+                             "PayloadTooLarge: UART line exceeds %u bytes",
+                             (unsigned)(sizeof(buf) - 1u));
+                    emit_qjs_eval(false, &err_res, &world);
+                    pos = 0;
+                    line_overflow = false;
+                } else if (pos > 0) {
                     buf[pos] = '\0';
                     handle_line(&world, buf);
                     pos = 0;
                 }
             } else if (pos + 1 < sizeof(buf)) {
                 buf[pos++] = (char)ch;
+            } else {
+                line_overflow = true;
             }
         }
     }

@@ -922,6 +922,19 @@ static void copy_js_value_str(JSContext *ctx, JSValueConst val, char *dst, size_
         snprintf(dst, dst_size, "null");
         return;
     }
+    if (JS_IsObject(val) && !JS_IsError(val) && !JS_IsFunction(ctx, val)) {
+        JSValue jstr = JS_JSONStringify(ctx, val, JS_UNDEFINED, JS_UNDEFINED);
+        if (!JS_IsException(jstr) && JS_IsString(jstr)) {
+            const char *s = JS_ToCString(ctx, jstr);
+            if (s) {
+                snprintf(dst, dst_size, "%s", s);
+                JS_FreeCString(ctx, s);
+                JS_FreeValue(ctx, jstr);
+                return;
+            }
+        }
+        JS_FreeValue(ctx, jstr);
+    }
     const char *s = JS_ToCString(ctx, val);
     if (s) {
         snprintf(dst, dst_size, "%s", s);

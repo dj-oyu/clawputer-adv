@@ -15,3 +15,8 @@ Thumbs.db
 .vscode/
 .clangd/
 compile_commands.json
+
+# Experiment run outputs
+experiments/api_discovery/runs/
+experiments/api_discovery/logs/
+experiments/api_discovery/.exp-models.json
