@@ -260,6 +260,106 @@ static void test_timeout_and_memory_limit(void) {
     CHECK(w.qjs == CP_QJS_NONE && cp_safety_ok(&w), "VM freed and safe");
 }
 
+static void test_footgun_regressions(void) {
+    cp_world_t w;
+    cp_init(&w);
+    CHECK(cp_apply(&w, (cp_event_t){CP_EV_OPEN_NOTE, 0, 0}), "enter note screen");
+
+    mock_hw_t hw = {-1, -1, 0, 1000};
+    cp_qjs_opts_t opts = {0};
+    opts.now_ms = mock_now_ms_virtual;
+    opts.sleep_ms = mock_sleep_ms_virtual;
+    opts.timeout_ms = 2000u;
+    opts.user = &hw;
+
+    cp_qjs_result_t r;
+
+    /* 1. Microtasks must drain between two simultaneous timers (T1, M1, T2) */
+    bool ok = cp_qjs_eval(&w, CP_QJS_NOTE,
+                          "new Promise(resolve => {"
+                          "  const log = [];"
+                          "  setTimeout(() => {"
+                          "    log.push('T1');"
+                          "    Promise.resolve().then(() => log.push('M1'));"
+                          "  }, 10);"
+                          "  setTimeout(() => {"
+                          "    log.push('T2');"
+                          "    resolve(log.join(','));"
+                          "  }, 10);"
+                          "})",
+                          &opts, &r);
+    CHECK(ok && strcmp(r.value, "T1,M1,T2") == 0,
+          "microtasks must drain between simultaneous timers");
+
+    /* 2. ledc.channel accepts 'channel' alias and enforces timer resolution duty max */
+    ok = cp_qjs_eval(&w, CP_QJS_NOTE,
+                     "ledc.timer({ id: 0, freqHz: 1000, bits: 8 });"
+                     "ledc.channel({ channel: 2, timer: 0, pin: 1, duty: 100 });"
+                     "ledc.getDuty(2)",
+                     &opts, &r);
+    CHECK(ok && strcmp(r.value, "100") == 0, "ledc.channel accepts channel alias on 8-bit timer");
+
+    ok = cp_qjs_eval(&w, CP_QJS_NOTE,
+                     "ledc.timer({ id: 0, freqHz: 1000, bits: 8 });"
+                     "ledc.channel({ channel: 2, timer: 0, pin: 1, duty: 100 });"
+                     "ledc.setDuty(2, 300)",
+                     &opts, &r);
+    CHECK(!ok && strstr(r.error, "RangeError") != NULL,
+          "ledc.setDuty > 255 on 8-bit timer throws RangeError");
+
+    /* 3. setTimeout forwards extra args & setInterval(2**31) throws RangeError */
+    ok = cp_qjs_eval(&w, CP_QJS_NOTE,
+                     "new Promise(resolve => setTimeout((a, b) => resolve(a + ':' + b), 10, 'hi', "
+                     "42))",
+                     &opts, &r);
+    CHECK(ok && strcmp(r.value, "hi:42") == 0, "setTimeout forwards extra arguments");
+
+    ok = cp_qjs_eval(&w, CP_QJS_NOTE, "setInterval(() => {}, 2 ** 31)", &opts, &r);
+    CHECK(!ok && strstr(r.error, "RangeError") != NULL,
+          "setInterval(2**31) throws RangeError instead of int32 overflow");
+
+    /* 4. Strict integer parsing (NaN/undefined rejected) & guard check before mode parse */
+    ok = cp_qjs_eval(&w, CP_QJS_NOTE, "adc.readMv(NaN)", &opts, &r);
+    CHECK(!ok && strstr(r.error, "TypeError") != NULL, "adc.readMv(NaN) throws TypeError");
+
+    ok = cp_qjs_eval(&w, CP_QJS_NOTE, "adc.readMv(undefined)", &opts, &r);
+    CHECK(!ok && strstr(r.error, "TypeError") != NULL, "adc.readMv(undefined) throws TypeError");
+
+    ok = cp_qjs_eval(&w, CP_QJS_NOTE, "gpio.config({ pin: 33, mode: 'output' })", &opts, &r);
+    CHECK(!ok && strstr(r.error, "EACCES") != NULL,
+          "gpio.config on reserved pin 33 throws EACCES even with invalid mode");
+
+    /* 5. gpio.waitEdge & ledc.fade options-object forms + waitEdge guard check */
+    ok = cp_qjs_eval(&w, CP_QJS_NOTE,
+                     "(async () => {"
+                     "  ledc.timer({ id: 0, freqHz: 1000, bits: 8 });"
+                     "  ledc.channel({ channel: 2, timer: 0, pin: 1, duty: 10 });"
+                     "  gpio.config({ pin: 3, mode: 'in_out' });"
+                     "  gpio.set(3, 0);"
+                     "  setTimeout(() => gpio.set(3, 1), 20);"
+                     "  const [edged, faded] = await Promise.all(["
+                     "    gpio.waitEdge({ pin: 3, edge: 'rising', timeoutMs: 80 }),"
+                     "    ledc.fade({ channel: 2, duty: 200, timeMs: 40 })"
+                     "  ]);"
+                     "  return [edged, faded, ledc.getDuty(2)].join(',');"
+                     "})()",
+                     &opts, &r);
+    CHECK(ok && strcmp(r.value, "true,true,200") == 0,
+          "gpio.waitEdge and ledc.fade options-object forms work");
+
+    ok = cp_qjs_eval(&w, CP_QJS_NOTE, "gpio.waitEdge(37)", &opts, &r);
+    CHECK(!ok && strstr(r.error, "EACCES") != NULL,
+          "gpio.waitEdge on reserved pin 37 rejects with EACCES");
+
+    /* 6. console.info/warn/error exist and format objects as JSON */
+    ok = cp_qjs_eval(&w, CP_QJS_NOTE, "console.error({ a: 1 }); console.warn([2, 3]); 'ok'", &opts,
+                     &r);
+    CHECK(ok && strcmp(r.value, "ok") == 0, "console.error/warn succeed");
+    CHECK(strstr(r.stdout_buf, "{\"a\":1}") != NULL && strstr(r.stdout_buf, "[2,3]") != NULL,
+          "console formats objects and arrays as JSON");
+    CHECK(w.qjs == CP_QJS_NONE && cp_safety_ok(&w), "VM freed and safe");
+}
+
 int main(void) {
     printf("cp_qjs host tests (ESP-IDF translated JS APIs on QuickJS-ng v0.18.0):\n");
     RUN_TEST(test_basic_eval_and_zero_resident);
@@ -270,6 +370,7 @@ int main(void) {
     RUN_TEST(test_ledc_multichannel_fade_and_wait_edge);
     RUN_TEST(test_i2c_master_bus_and_guard);
     RUN_TEST(test_timeout_and_memory_limit);
+    RUN_TEST(test_footgun_regressions);
     printf("\nSummary: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
