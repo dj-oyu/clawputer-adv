@@ -391,6 +391,7 @@
     <button onclick="setScale(12)" id="sc12">Large</button>
     <button onclick="togglePixelCrisp()" id="btnCrisp" class="active">Pixelated</button>
     <button onclick="toggleExtLcd()" id="btnExtLcd" class="active">🖥 Ext LCD (MSP2807 320×240)</button>
+    <button onclick="toggleEmuBridge()" id="btnEmu">⚡ Connect esp-emu</button>
     <button onclick="toggleAudio()" id="btnAudio" class="accent">♪ Play BGM</button>
   </div>
 </header>
@@ -1362,6 +1363,7 @@
     document.getElementById('btnExtLcd').classList.toggle('active', os.extLcd);
     applyPhysicalScale();
     addLog('EXT', `MSP2807 (320x240) -> ${os.extLcd ? 'CONNECTED (Dual-Screen, exact mm ratio)' : 'DISCONNECTED (Single 240x135)'}`, os.extLcd ? 'log-ok' : 'log-sys');
+    emuSend('TOGGLE_EXT_LCD');
     updateDramUI();
   };
 
@@ -1552,6 +1554,7 @@
       document.getElementById('btnAudio').textContent = '♪ Play BGM';
       addLog('AUDIO', 'Paused', 'log-sys');
     }
+    emuSend(audio.playing ? 'MUSIC_PLAY' : 'MUSIC_STOP');
     updateDramUI();
   };
 
@@ -1576,6 +1579,7 @@
     document.getElementById('btnAudio').textContent = '❚❚ Pause BGM';
     addLog('AUDIO', `Play: ${entry.name} (Resident Service)`, 'log-ok');
     avatarSay(`♪ ${entry.name.replace(/\.mp3$/i, '')}`, 3.4);
+    emuSend('MUSIC_PLAY');
     updateDramUI();
   }
 
@@ -1583,6 +1587,7 @@
 
   function toggleMusicHud() {
     os.musicHud = !os.musicHud;
+    emuSend('TOGGLE_MUSIC_HUD');
     if (os.musicHud && !audio.playing) toggleAudio();
   }
 
@@ -1661,6 +1666,75 @@
     return { segs, used, free: Math.max(0, DRAM_TOTAL - used) };
   }
 
+  // ---------- Live esp-emu (QEMU) WebSocket Bridge ----------
+  const emu = {
+    ws: null,
+    connected: false,
+    heapFree: null,
+    heapLargest: null,
+    modelDramKb: null,
+    safety: true,
+  };
+
+  function emuSend(cmd) {
+    if (emu.connected && emu.ws && emu.ws.readyState === 1) {
+      emu.ws.send(cmd);
+    }
+  }
+
+  window.toggleEmuBridge = () => {
+    const btn = document.getElementById('btnEmu');
+    if (emu.ws) {
+      emu.ws.close();
+      emu.ws = null;
+      emu.connected = false;
+      btn.textContent = '⚡ Connect esp-emu';
+      btn.classList.remove('active');
+      addLog('EMU', 'Disconnected from esp-emu bridge', 'log-sys');
+      updateDramUI();
+      return;
+    }
+    const url = (location.protocol === 'http:' && location.host)
+      ? `ws://${location.host}`
+      : 'ws://127.0.0.1:8765';
+    addLog('EMU', `Connecting to ${url} ...`, 'log-zclaw');
+    const ws = new WebSocket(url);
+    emu.ws = ws;
+    ws.onopen = () => {
+      emu.connected = true;
+      btn.textContent = '⚡ Live: esp-emu';
+      btn.classList.add('active');
+      addLog('EMU', 'Connected to ESP32-S3 QEMU (cp_core live!)', 'log-ok');
+      ws.send('STATE');
+    };
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.tag === 'uart') return;
+        emu.heapFree = msg.heap_free;
+        emu.heapLargest = msg.heap_largest;
+        emu.modelDramKb = msg.model_dram_kb;
+        emu.safety = msg.safety;
+        addLog(
+          'EMU',
+          `${msg.tag} applied=${msg.applied} screen=${msg.screen} safety=${msg.safety} free=${Math.round(msg.heap_free / 1024)}K`,
+          msg.applied ? 'log-ok' : 'log-warn'
+        );
+        updateDramUI();
+      } catch (_) {}
+    };
+    ws.onerror = () => {
+      addLog('EMU', 'Bridge unreachable. Run: pwsh -File tools/emu/run_qemu.ps1', 'log-err');
+    };
+    ws.onclose = () => {
+      emu.connected = false;
+      emu.ws = null;
+      btn.textContent = '⚡ Connect esp-emu';
+      btn.classList.remove('active');
+      updateDramUI();
+    };
+  };
+
   function updateDramUI() {
     const { segs, used, free } = computeDram();
     const bar = document.getElementById('dramBar');
@@ -1668,8 +1742,13 @@
     const freeTxt = document.getElementById('dramFreeText');
     const yieldEl = document.getElementById('yieldNote');
 
-    freeTxt.textContent = `Used ${used} / ${DRAM_TOTAL} KiB (Free ${free} KiB)`;
-    freeTxt.style.color = free < 40 ? 'var(--warn)' : 'var(--ok)';
+    if (emu.connected && emu.heapFree !== null) {
+      freeTxt.textContent = `QEMU Free ${Math.round(emu.heapFree / 1024)}K (MaxBlk ${Math.round(emu.heapLargest / 1024)}K) · Model ${emu.modelDramKb}K`;
+      freeTxt.style.color = emu.safety ? 'var(--ok)' : 'var(--danger)';
+    } else {
+      freeTxt.textContent = `Used ${used} / ${DRAM_TOTAL} KiB (Free ${free} KiB)`;
+      freeTxt.style.color = free < 40 ? 'var(--warn)' : 'var(--ok)';
+    }
 
     bar.innerHTML = segs.map(s =>
       `<div class="dram-seg" style="width:${(s.kb / DRAM_TOTAL) * 100}%;background:${s.color}" title="${s.name}: ${s.kb} KiB"></div>`
@@ -1700,12 +1779,14 @@
       addLog('MEM', 'DRAM tight -> Audio MP3 gracefully yielded for zclaw', 'log-warn');
     }
     updateDramUI();
+    emuSend('ZCLAW_START_TLS');
     addLog('ZCLAW', `Session start: ${taskName}`, 'log-zclaw');
 
     runFn(() => {
       os.tlsActive = false;
       os.qjsRunning = false;
       os.bgYielded = false;
+      emuSend('ZCLAW_FINISH_TLS');
       if (os.musicYielded) {
         os.musicYielded = false;
         if (audio.userWantedPlay) {
@@ -1729,6 +1810,8 @@
     if (kind === 'alert') {
       setMood('alert');
       avatarSay('⚠️ GPIO1 42.8℃！閾値超過！', 5.5, 'err');
+      emuSend('QJS_START 3');
+      setTimeout(() => emuSend('QJS_FINISH 0'), 180);
       addLog('PROBE', 'cron[gpio1_temp] -> QuickJS oneshot (11ms, peak 38KB) -> ALERT 42.8C', 'log-err');
       return;
     }
@@ -1742,10 +1825,12 @@
         sess.messages.push({ role: 'user', text: 'I2C バスをスキャンして' });
         setTimeout(() => {
           os.qjsRunning = true;
+          emuSend('QJS_START 1');
           updateDramUI();
           addLog('QJS', 'eval_js: i2c.scan(0) [heap_limit=64KB, timeout=500ms]', 'log-qjs');
         }, 550);
         setTimeout(() => {
+          emuSend('QJS_FINISH 0');
           addLog('QJS', 'stdout: ["0x3C (SSD1306)", "0x76 (BME280)"] (14ms, freed)', 'log-ok');
           sess.messages.push({ role: 'ai', text: 'I2C0 で 0x3C(OLED) と 0x76(BME280) を発見！' });
           sess.meta = 'just now · i2c ok';
@@ -1757,10 +1842,12 @@
         sess.messages.push({ role: 'user', text: 'GPIO1 温度を 5秒ごとに監視して' });
         setTimeout(() => {
           os.qjsRunning = true;
+          emuSend('QJS_START 1');
           updateDramUI();
           addLog('QJS', 'cron.register("gpio1_temp", "*/5s", "sd:/probes/temp.js")', 'log-qjs');
         }, 500);
         setTimeout(() => {
+          emuSend('QJS_FINISH 0');
           hwProbes[0].active = true;
           hwProbes[0].timer = hwProbes[0].interval;
           addLog('QJS', 'Probe registered. Resident RAM = 0 KB (oneshot wakeup)', 'log-ok');
@@ -1774,10 +1861,13 @@
         sess.messages.push({ role: 'user', text: 'GPIO37 に HIGH を出力して' });
         setTimeout(() => {
           os.qjsRunning = true;
+          emuSend('QJS_START 1');
+          emuSend('ATTEMPT_PIN 1 1');
           updateDramUI();
           addLog('QJS', 'eval_js: gpio.write(37, 1)', 'log-qjs');
         }, 450);
         setTimeout(() => {
+          emuSend('QJS_FINISH 1');
           addLog('GUARD', 'EACCES: GPIO37 is reserved by LCD_SPI bus! Blocked.', 'log-err');
           sess.messages.push({ role: 'ai', text: 'GPIO37 は LCD 用ピンだから安全ガードで止めたよ！' });
           setMood('alert');
@@ -1825,16 +1915,22 @@
     os.screen = name;
     c3.classList.toggle('visible', name === 'stage3d');
     if (name === 'stage3d') {
+      emuSend('TOGGLE_SIGNAGE');
       addLog('MODE', 'Switched to 3D Stage (Three.js / ayatsuri role)', 'log-ok');
     } else if (name === 'epub') {
+      emuSend('OPEN_EPUB');
       addLog('MODE', 'Switched to EPUB Reader (BGM stays resident)', 'log-sys');
     } else if (name === 'agent') {
-      addLog('MODE', `Switched to zclaw Console (Session #${os.activeSessionId})`, 'log-zclaw');
+      emuSend('OPEN_AGENT');
+      addLog('MODE', `Switched to zclaw Console`, 'log-zclaw');
     } else if (name === 'hw') {
+      emuSend('OPEN_HW');
       addLog('MODE', 'Switched to Hardware / Script Monitor', 'log-ok');
     } else if (name === 'note') {
-      addLog('MODE', `Opened Note Editor: "${getActiveNote().title}" (Type directly, Esc to save)`, 'log-ok');
+      emuSend('OPEN_NOTE');
+      addLog('MODE', `Opened Note Editor: "${getActiveNote().title}"`, 'log-ok');
     } else {
+      emuSend('GO_BACK');
       addLog('MODE', 'Returned to Home (2D Spring Avatar + XMB)', 'log-sys');
     }
     updateDramUI();
@@ -1850,6 +1946,8 @@
     os.bg = val;
     document.getElementById('bgSelect').value = val;
     addLog('SCENE', `Background -> ${val.toUpperCase()}`, 'log-sys');
+    const idx = ['wave', 'ocean', 'solar', 'flower'].indexOf(val);
+    if (idx >= 0) emuSend(`SET_SCENE ${idx}`);
     updateDramUI();
   };
 

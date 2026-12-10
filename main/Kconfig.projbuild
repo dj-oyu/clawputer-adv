@@ -1,0 +1,9 @@
+menu "Clawputer Configuration"
+    config CLAWPUTER_QEMU
+        bool "Build for ESP32-S3 QEMU (esp-emu)"
+        default n
+        help
+            Enables QEMU-only workarounds (such as skipping BBPLL calibration
+            polling in ESP-IDF v6.2 that QEMU esp32s3 does not emulate).
+            Never enable for real Cardputer ADV hardware builds.
+endmenu

@@ -1,0 +1,195 @@
+#include "cp_core.h"
+
+#include "driver/uart.h"
+#include "driver/uart_vfs.h"
+#include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "sdkconfig.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef CONFIG_CLAWPUTER_QEMU
+/* QEMU esp32s3 does not emulate I2C_MST_BBPLL_CAL_DONE polled by ESP-IDF v6.2
+ * rtc_clk_bbpll_add_consumer(). Linked via -Wl,--wrap=rtc_clk_bbpll_add_consumer. */
+void __wrap_rtc_clk_bbpll_add_consumer(void) {}
+#endif
+
+static const char *screen_name(cp_screen_t s) {
+    switch (s) {
+    case CP_SCREEN_HOME:
+        return "home";
+    case CP_SCREEN_AGENT:
+        return "agent";
+    case CP_SCREEN_NOTE:
+        return "note";
+    case CP_SCREEN_EPUB:
+        return "epub";
+    case CP_SCREEN_HW:
+        return "hw";
+    case CP_SCREEN_SIGNAGE:
+        return "stage3d";
+    default:
+        return "home";
+    }
+}
+
+static const char *scene_name(cp_bg_scene_t s) {
+    switch (s) {
+    case CP_SCENE_WAVE:
+        return "wave";
+    case CP_SCENE_OCEAN:
+        return "ocean";
+    case CP_SCENE_SOLAR:
+        return "solar";
+    case CP_SCENE_FLOWER:
+        return "flower";
+    default:
+        return "wave";
+    }
+}
+
+static const char *music_name(cp_music_state_t m) {
+    switch (m) {
+    case CP_MUSIC_STOPPED:
+        return "stopped";
+    case CP_MUSIC_PLAYING:
+        return "playing";
+    case CP_MUSIC_YIELDED:
+        return "yielded";
+    default:
+        return "stopped";
+    }
+}
+
+static const char *guard_name(cp_guard_policy_t g) {
+    switch (g) {
+    case CP_GUARD_EXT_ONLY:
+        return "EXT_ONLY";
+    case CP_GUARD_READ_ONLY:
+        return "READ_ONLY";
+    case CP_GUARD_LOCKED:
+        return "LOCKED";
+    default:
+        return "EXT_ONLY";
+    }
+}
+
+static void emit_state(const char *tag, bool applied, const cp_world_t *w) {
+    size_t free_b = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t largest_b = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    char out[512];
+    int len = snprintf(
+        out, sizeof(out),
+        "CPJSON:{\"tag\":\"%s\",\"applied\":%s,\"safety\":%s,"
+        "\"heap_free\":%u,\"heap_largest\":%u,\"model_dram_kb\":%d,"
+        "\"screen\":\"%s\",\"ext_lcd\":%s,\"scene\":\"%s\","
+        "\"wifi_on\":%s,\"music\":\"%s\",\"music_hud\":%s,"
+        "\"guard\":\"%s\",\"endpoints\":%d,\"active_ep\":%d,"
+        "\"note_cells\":%d,\"note_cursor\":%d,\"probes\":%d,"
+        "\"tls\":%s,\"qjs\":%d,\"pin_blocked\":%d}\n",
+        tag, applied ? "true" : "false", cp_safety_ok(w) ? "true" : "false", (unsigned)free_b,
+        (unsigned)largest_b, cp_dram_used_kb(w), screen_name(w->screen),
+        w->ext_lcd ? "true" : "false", scene_name(w->scene), w->wifi_on ? "true" : "false",
+        music_name(w->music), w->music_hud ? "true" : "false", guard_name(w->guard),
+        w->endpoints_count, w->active_endpoint, w->note_cells, w->note_cursor, w->probes_active,
+        w->tls_active ? "true" : "false", (int)w->qjs, w->pin_blocked_count);
+    if (len > 0) {
+        printf("%s", out);
+        fflush(stdout);
+    }
+}
+
+typedef struct {
+    const char *name;
+    cp_event_kind_t kind;
+} ev_map_t;
+
+static const ev_map_t EV_MAP[] = {
+    {"OPEN_AGENT", CP_EV_OPEN_AGENT},
+    {"OPEN_NOTE", CP_EV_OPEN_NOTE},
+    {"OPEN_EPUB", CP_EV_OPEN_EPUB},
+    {"OPEN_HW", CP_EV_OPEN_HW},
+    {"TOGGLE_SIGNAGE", CP_EV_TOGGLE_SIGNAGE},
+    {"GO_BACK", CP_EV_GO_BACK},
+    {"TOGGLE_EXT_LCD", CP_EV_TOGGLE_EXT_LCD},
+    {"MUSIC_PLAY", CP_EV_MUSIC_PLAY},
+    {"MUSIC_STOP", CP_EV_MUSIC_STOP},
+    {"TOGGLE_MUSIC_HUD", CP_EV_TOGGLE_MUSIC_HUD},
+    {"BEGIN_SETTING_EDIT", CP_EV_BEGIN_SETTING_EDIT},
+    {"PREVIEW_SETTING", CP_EV_PREVIEW_SETTING},
+    {"COMMIT_SETTING", CP_EV_COMMIT_SETTING},
+    {"CANCEL_SETTING", CP_EV_CANCEL_SETTING},
+    {"SET_WIFI", CP_EV_SET_WIFI},
+    {"SET_SCENE", CP_EV_SET_SCENE},
+    {"SET_GUARD", CP_EV_SET_GUARD},
+    {"ADD_ENDPOINT", CP_EV_ADD_ENDPOINT},
+    {"SELECT_ENDPOINT", CP_EV_SELECT_ENDPOINT},
+    {"DELETE_ENDPOINT", CP_EV_DELETE_ENDPOINT},
+    {"NOTE_ADD_CELL", CP_EV_NOTE_ADD_CELL},
+    {"NOTE_MOVE_CELL", CP_EV_NOTE_MOVE_CELL},
+    {"NOTE_SHARE_TO_AGENT", CP_EV_NOTE_SHARE_TO_AGENT},
+    {"TOGGLE_PROBE", CP_EV_TOGGLE_PROBE},
+    {"ZCLAW_START_TLS", CP_EV_ZCLAW_START_TLS},
+    {"ZCLAW_FINISH_TLS", CP_EV_ZCLAW_FINISH_TLS},
+    {"QJS_START", CP_EV_QJS_START},
+    {"QJS_FINISH", CP_EV_QJS_FINISH},
+    {"ATTEMPT_PIN", CP_EV_ATTEMPT_PIN},
+};
+
+static void handle_line(cp_world_t *w, char *line) {
+    char cmd[32] = {0};
+    int a0 = 0;
+    int a1 = 0;
+    int n = sscanf(line, "%31s %d %d", cmd, &a0, &a1);
+    if (n <= 0) {
+        return;
+    }
+    if (strcmp(cmd, "PING") == 0 || strcmp(cmd, "STATE") == 0) {
+        emit_state("state", true, w);
+        return;
+    }
+    if (strcmp(cmd, "RESET") == 0) {
+        cp_init(w);
+        emit_state("reset", true, w);
+        return;
+    }
+    for (size_t i = 0; i < sizeof(EV_MAP) / sizeof(EV_MAP[0]); i++) {
+        if (strcmp(cmd, EV_MAP[i].name) == 0) {
+            cp_event_t ev = {EV_MAP[i].kind, a0, a1};
+            bool ok = cp_apply(w, ev);
+            emit_state(cmd, ok, w);
+            return;
+        }
+    }
+    emit_state("unknown", false, w);
+}
+
+void app_main(void) {
+    uart_driver_install(UART_NUM_0, 1024, 0, 0, NULL, 0);
+    uart_vfs_dev_use_driver(UART_NUM_0);
+
+    cp_world_t world;
+    cp_init(&world);
+    emit_state("ready", true, &world);
+
+    char buf[128];
+    size_t pos = 0;
+    while (1) {
+        uint8_t ch = 0;
+        int r = uart_read_bytes(UART_NUM_0, &ch, 1, pdMS_TO_TICKS(50));
+        if (r == 1) {
+            if (ch == '\n' || ch == '\r') {
+                if (pos > 0) {
+                    buf[pos] = '\0';
+                    handle_line(&world, buf);
+                    pos = 0;
+                }
+            } else if (pos + 1 < sizeof(buf)) {
+                buf[pos++] = (char)ch;
+            }
+        }
+    }
+}
