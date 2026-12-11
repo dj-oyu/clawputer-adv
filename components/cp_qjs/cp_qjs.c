@@ -9,6 +9,7 @@
 #ifdef ESP_PLATFORM
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #else
 #include <time.h>
@@ -42,6 +43,10 @@ typedef struct {
     int ledc_ch_timer[CP_QJS_LEDC_MAX_CHANNELS];
     uint8_t ledc_timer_bits[CP_QJS_LEDC_MAX_TIMERS];
     bool i2c_bus_ready[2];
+#ifdef ESP_PLATFORM
+    esp_timer_handle_t wake_timer;
+    SemaphoreHandle_t wake_signal;
+#endif
 } cp_qjs_exec_ctx_t;
 
 static uint64_t default_now_ms(void *user) {
@@ -61,9 +66,51 @@ static uint64_t exec_now_ms(const cp_qjs_exec_ctx_t *ec) {
     return ec->opts.now_ms ? ec->opts.now_ms(ec->opts.user) : default_now_ms(NULL);
 }
 
-static void exec_sleep_ms(const cp_qjs_exec_ctx_t *ec, uint32_t ms) {
+#ifdef ESP_PLATFORM
+static void signal_timer_due(void *arg) { xSemaphoreGive((SemaphoreHandle_t)arg); }
+
+static bool wait_with_esp_timer(cp_qjs_exec_ctx_t *ec, uint32_t ms) {
+    if (!ec->wake_timer) {
+        ec->wake_signal = xSemaphoreCreateBinary();
+        if (!ec->wake_signal) {
+            return false;
+        }
+        const esp_timer_create_args_t args = {
+            .callback = signal_timer_due,
+            .arg = ec->wake_signal,
+            .dispatch_method = ESP_TIMER_TASK,
+            .name = "qjs_wake",
+        };
+        if (esp_timer_create(&args, &ec->wake_timer) != ESP_OK) {
+            vSemaphoreDelete(ec->wake_signal);
+            ec->wake_signal = NULL;
+            return false;
+        }
+    }
+
+    if (esp_timer_start_once(ec->wake_timer, (uint64_t)ms * 1000u) != ESP_OK) {
+        return false;
+    }
+    xSemaphoreTake(ec->wake_signal, portMAX_DELAY);
+    return true;
+}
+#endif
+
+static void exec_sleep_ms(cp_qjs_exec_ctx_t *ec, uint32_t ms) {
     if (ms == 0u) {
         return;
+    }
+#ifdef ESP_PLATFORM
+    /* Cancellation predicates are polled, so keep their existing check interval. */
+    if (ec->opts.is_cancelled && ms > 20u) {
+        ms = 20u;
+    }
+    if (!ec->opts.sleep_ms && !ec->opts.now_ms && wait_with_esp_timer(ec, ms)) {
+        return;
+    }
+#endif
+    if (ms > 20u) {
+        ms = 20u;
     }
     if (ec->opts.sleep_ms) {
         ec->opts.sleep_ms(ms, ec->opts.user);
@@ -1353,9 +1400,6 @@ bool cp_qjs_eval_cells(cp_world_t *world, cp_qjs_owner_t owner, const char *cons
             if (now + wait_ms > ec.deadline_ms) {
                 wait_ms = ec.deadline_ms - now;
             }
-            if (wait_ms > 20u) {
-                wait_ms = 20u;
-            }
             exec_sleep_ms(&ec, (uint32_t)wait_ms);
         }
 
@@ -1386,6 +1430,14 @@ bool cp_qjs_eval_cells(cp_world_t *world, cp_qjs_owner_t owner, const char *cons
         JS_FreeValue(ctx, val);
     }
 
+#ifdef ESP_PLATFORM
+    if (ec.wake_timer) {
+        /* The callback may still be returning after giving the semaphore. */
+        esp_timer_stop_blocking(ec.wake_timer, portMAX_DELAY);
+        esp_timer_delete(ec.wake_timer);
+        vSemaphoreDelete(ec.wake_signal);
+    }
+#endif
     free_all_timers(ctx, &ec);
 
     JSMemoryUsage usage;

@@ -97,7 +97,7 @@ typedef struct {
     size_t stack_limit_bytes;      /* 0 -> CP_QJS_DEFAULT_STACK_LIMIT_BYTES */
     uint32_t timeout_ms;           /* 0 -> CP_QJS_DEFAULT_TIMEOUT_MS */
     cp_qjs_now_ms_fn now_ms;       /* NULL -> built-in monotonic clock */
-    cp_qjs_sleep_ms_fn sleep_ms;   /* NULL -> FreeRTOS vTaskDelay / host sleep */
+    cp_qjs_sleep_ms_fn sleep_ms;   /* NULL -> ESP Timer / host sleep */
     cp_qjs_cancel_fn is_cancelled; /* optional external cancel (e.g. Esc key) */
     cp_qjs_gpio_config_fn gpio_config;
     cp_qjs_gpio_get_fn gpio_get;
