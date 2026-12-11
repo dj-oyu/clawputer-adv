@@ -3,7 +3,7 @@ idf_component_register(SRCS "src/mu_core.c" "src/mu_disp.c" "src/mu_dma.c" "src/
                             "src/mu_pie.S"
                        INCLUDE_DIRS "include"
                        PRIV_INCLUDE_DIRS "src"
-                       REQUIRES esp_lcd
+                       REQUIRES esp_lcd esp_lcd_touch
                        PRIV_REQUIRES mu_ttf esp_driver_dma esp_mm esp_timer esp_hal_lcd esp_hal_i2s heap hal soc freertos log
                        LDFRAGMENTS "linker.lf")
 

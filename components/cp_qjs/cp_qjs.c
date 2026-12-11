@@ -7,6 +7,8 @@
 #include <string.h>
 
 #ifdef ESP_PLATFORM
+#include <stdatomic.h>
+
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -46,6 +48,7 @@ typedef struct {
 #ifdef ESP_PLATFORM
     esp_timer_handle_t wake_timer;
     SemaphoreHandle_t wake_signal;
+    atomic_bool wake_callback_done;
 #endif
 } cp_qjs_exec_ctx_t;
 
@@ -67,7 +70,11 @@ static uint64_t exec_now_ms(const cp_qjs_exec_ctx_t *ec) {
 }
 
 #ifdef ESP_PLATFORM
-static void signal_timer_due(void *arg) { xSemaphoreGive((SemaphoreHandle_t)arg); }
+static void signal_timer_due(void *arg) {
+    cp_qjs_exec_ctx_t *ec = arg;
+    xSemaphoreGive(ec->wake_signal);
+    atomic_store_explicit(&ec->wake_callback_done, true, memory_order_release);
+}
 
 static bool wait_with_esp_timer(cp_qjs_exec_ctx_t *ec, uint32_t ms) {
     if (!ec->wake_timer) {
@@ -77,7 +84,7 @@ static bool wait_with_esp_timer(cp_qjs_exec_ctx_t *ec, uint32_t ms) {
         }
         const esp_timer_create_args_t args = {
             .callback = signal_timer_due,
-            .arg = ec->wake_signal,
+            .arg = ec,
             .dispatch_method = ESP_TIMER_TASK,
             .name = "qjs_wake",
         };
@@ -88,10 +95,15 @@ static bool wait_with_esp_timer(cp_qjs_exec_ctx_t *ec, uint32_t ms) {
         }
     }
 
+    atomic_store_explicit(&ec->wake_callback_done, false, memory_order_relaxed);
     if (esp_timer_start_once(ec->wake_timer, (uint64_t)ms * 1000u) != ESP_OK) {
         return false;
     }
     xSemaphoreTake(ec->wake_signal, portMAX_DELAY);
+    /* A waiter on the other core can wake before the callback finishes using ec. */
+    while (!atomic_load_explicit(&ec->wake_callback_done, memory_order_acquire)) {
+        vTaskDelay(1);
+    }
     return true;
 }
 #endif
@@ -1218,6 +1230,9 @@ bool cp_qjs_eval_cells(cp_world_t *world, cp_qjs_owner_t owner, const char *cons
 
     cp_qjs_exec_ctx_t ec;
     memset(&ec, 0, sizeof(ec));
+#ifdef ESP_PLATFORM
+    atomic_init(&ec.wake_callback_done, false);
+#endif
     ec.world = world;
     ec.out = out;
     for (size_t c = 0; c < CP_QJS_LEDC_MAX_CHANNELS; c++) {
@@ -1432,8 +1447,6 @@ bool cp_qjs_eval_cells(cp_world_t *world, cp_qjs_owner_t owner, const char *cons
 
 #ifdef ESP_PLATFORM
     if (ec.wake_timer) {
-        /* The callback may still be returning after giving the semaphore. */
-        esp_timer_stop_blocking(ec.wake_timer, portMAX_DELAY);
         esp_timer_delete(ec.wake_timer);
         vSemaphoreDelete(ec.wake_signal);
     }
