@@ -634,6 +634,11 @@ static void draw_setting_picker(const mu_dc_t *dc, const cp_xmb_setting_t *setti
     mu_area_t sheet = mu_rect(0, 15, 190, 120);
     mu_fill_opa(dc, &sheet, MU_RGB(0x080C18), 164);
     draw_str(dc, 8, 20, MU_RGB(0xFFD166), setting->title, 24);
+    if (s_xmb.picker == CP_XMB_PICK_BRIGHTNESS) {
+        char original[16];
+        snprintf(original, sizeof(original), "WAS: %u%%", cp_xmb_brightness_percent(current));
+        draw_str(dc, 112, 20, MU_RGB(0x9FB2D6), original, 12);
+    }
     mu_hline(dc, 8, 178, 30, MU_RGB(0x7D6948));
     for (int i = 0; i < setting->count; i++) {
         int y = setting->count <= 4 ? 40 + i * 21 : 47 + (i - selected) * 23;
@@ -1971,6 +1976,21 @@ static bool external_note_changed(const cp_note_t *note) {
     return false;
 }
 
+static bool external_settings_changed(const cp_world_t *w, cp_xmb_t xmb) {
+    const int settings_category = CP_XMB_CATEGORY_COUNT - 1;
+    bool was_settings = s_world.screen == CP_SCREEN_HOME && s_xmb.category == settings_category;
+    bool is_settings = w->screen == CP_SCREEN_HOME && xmb.category == settings_category;
+    if (was_settings != is_settings) {
+        return true;
+    }
+    return is_settings &&
+           (s_xmb.item != xmb.item || s_xmb.zclaw_menu != xmb.zclaw_menu ||
+            s_xmb.zclaw_item != xmb.zclaw_item || s_xmb.picker != xmb.picker ||
+            s_world.setting_edit != w->setting_edit || s_world.preview_value != w->preview_value ||
+            s_xmb.brightness != xmb.brightness || s_xmb.time_manual != xmb.time_manual ||
+            s_world.guard != w->guard);
+}
+
 void cp_ui_sync(const cp_world_t *w, const cp_note_t *note, cp_xmb_t xmb) {
     if (!s_screen || !w || !note) {
         return;
@@ -1979,6 +1999,7 @@ void cp_ui_sync(const cp_world_t *w, const cp_note_t *note, cp_xmb_t xmb) {
         bool display_changed = s_world.ext_lcd != w->ext_lcd;
         bool note_changed =
             s_ext_y && w->ext_lcd && w->screen == CP_SCREEN_NOTE && external_note_changed(note);
+        bool settings_changed = s_ext_y && w->ext_lcd && external_settings_changed(w, xmb);
         if (display_changed || s_world.screen != w->screen || w->music_hud) {
             s_star_step = 0;
         }
@@ -1993,7 +2014,7 @@ void cp_ui_sync(const cp_world_t *w, const cp_note_t *note, cp_xmb_t xmb) {
             previous_mode != cp_bg_mode(w) || playback_changed) {
             rebuild_scene();
             cp_ui_ext_refresh();
-        } else if (note_changed) {
+        } else if (note_changed || settings_changed) {
             cp_ui_ext_refresh();
         }
         if (cp_avatar_pose(w) == CP_AVATAR_3D) {
@@ -2373,6 +2394,8 @@ void cp_ui_sync_books(const cp_ui_books_t *books) {
 void cp_ui_sync_music(const cp_ui_music_t *music) {
     if (s_screen && mu_lock(200)) {
         bool setting = s_music.editing_volume || music->editing_volume;
+        bool volume_preview_changed = setting && (s_music.editing_volume != music->editing_volume ||
+                                                  s_music.volume != music->volume);
         bool track_changed =
             s_music.selected != music->selected || strcmp(s_music.title, music->title) != 0;
         bool shelf_status_changed =
@@ -2380,6 +2403,9 @@ void cp_ui_sync_music(const cp_ui_music_t *music) {
         s_ext_dirty |= setting || s_music.level != music->level ||
                        s_music.spectrum != music->spectrum || track_changed;
         s_music = *music;
+        if (volume_preview_changed) {
+            cp_ui_ext_refresh();
+        }
         if (setting || track_changed || shelf_status_changed) {
             mu_obj_invalidate(s_screen);
         } else if (music_hud_visible()) {
