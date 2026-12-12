@@ -64,13 +64,21 @@ static void send_band(int x, int y, int width, int height, const uint16_t *pixel
     transfer_failed = err != ESP_OK;
 }
 
-bool cp_ui_msp2807_detected(void) {
-    if (!io || transfer_failed) {
-        return false;
-    }
+static esp_err_t probe_panel_id(bool report) {
     uint8_t id[4] __attribute__((aligned(4))) = {0};
-    return esp_lcd_panel_io_rx_param(io, LCD_READ_ID4, id, sizeof(id)) == ESP_OK && id[2] == 0x93 &&
-           id[3] == 0x41;
+    esp_err_t err = esp_lcd_panel_io_rx_param(io, LCD_READ_ID4, id, sizeof(id));
+    if (err == ESP_OK && (id[2] != 0x93 || id[3] != 0x41)) {
+        if (report) {
+            ESP_LOGW(TAG, "Unexpected ILI9341 ID response: %02x %02x %02x %02x", id[0], id[1], id[2],
+                     id[3]);
+        }
+        return ESP_ERR_NOT_FOUND;
+    }
+    return err;
+}
+
+bool cp_ui_msp2807_detected(void) {
+    return io && !transfer_failed && probe_panel_id(false) == ESP_OK;
 }
 
 bool cp_ui_msp2807_claimed(void) { return claimed; }
@@ -140,10 +148,7 @@ esp_err_t cp_ui_msp2807_open(void) {
     ESP_GOTO_ON_ERROR(gpio_set_level(CP_EXT_LCD_RESET_GPIO, 1), fail, TAG, "release LCD reset");
     vTaskDelay(pdMS_TO_TICKS(120));
     ESP_GOTO_ON_ERROR(esp_lcd_new_panel_io_spi(SPI2_HOST, &config, &io), fail, TAG, "attach LCD");
-    if (!cp_ui_msp2807_detected()) {
-        ret = ESP_ERR_NOT_FOUND;
-        goto fail;
-    }
+    ESP_GOTO_ON_ERROR(probe_panel_id(true), fail, TAG, "read ILI9341 ID");
     claimed = true;
     const uint8_t format = 0x55;      // RGB565 on the MCU and RGB interfaces.
     const uint8_t orientation = 0x68; // Exchange axes, mirror X, BGR panel.
