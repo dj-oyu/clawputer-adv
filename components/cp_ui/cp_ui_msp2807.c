@@ -69,8 +69,8 @@ static esp_err_t probe_panel_id(bool report) {
     esp_err_t err = esp_lcd_panel_io_rx_param(io, LCD_READ_ID4, id, sizeof(id));
     if (err == ESP_OK && (id[2] != 0x93 || id[3] != 0x41)) {
         if (report) {
-            ESP_LOGW(TAG, "Unexpected ILI9341 ID response: %02x %02x %02x %02x", id[0], id[1], id[2],
-                     id[3]);
+            ESP_LOGW(TAG, "Unexpected ILI9341 ID response: %02x %02x %02x %02x", id[0], id[1],
+                     id[2], id[3]);
         }
         return ESP_ERR_NOT_FOUND;
     }
