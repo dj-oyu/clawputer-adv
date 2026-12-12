@@ -686,8 +686,23 @@ static bool music_hud_visible(void) {
            (!editing_prompt() || s_world.ext_lcd || s_notice.level == CP_NOTIFY_NONE);
 }
 
+static bool reader_music_hud(void) { return s_world.screen == CP_SCREEN_EPUB && s_books.reading; }
+
 static mu_area_t music_hud_area(void) {
+    if (reader_music_hud()) {
+        return mu_rect(4, 120, 232, 14);
+    }
     return mu_rect(8, editing_prompt() ? 84 : 14, 224, MUSIC_HUD_HEIGHT);
+}
+
+static const char *music_hud_action(void) {
+    if (!s_music.selected) {
+        return NULL;
+    }
+    return s_world.music == CP_MUSIC_PLAYING   ? "PAUSE"
+           : s_world.music == CP_MUSIC_YIELDED ? "STOP"
+           : s_music.position_ms               ? "RESUME"
+                                               : "PLAY";
 }
 
 static void draw_music_hud(const mu_dc_t *dc, cp_music_state_t music) {
@@ -805,15 +820,17 @@ static void draw_book_shelf(const mu_dc_t *dc) {
                        s_books.lines[i], 30);
     }
     const char *footer = s_books.status;
+    char controls[32];
     if (hud) {
         if (!s_books.rows) {
             draw_key_hint(dc, 8, top + 22, MU_RGB(0x9FB2D6), s_books.status);
         }
-        footer = !s_music.selected                   ? "ESC:CLOSE HUD"
-                 : s_world.music == CP_MUSIC_PLAYING ? "ENTER:PAUSE  ESC:CLOSE HUD"
-                 : s_world.music == CP_MUSIC_YIELDED ? "ENTER:STOP  ESC:CLOSE HUD"
-                 : s_music.position_ms               ? "ENTER:RESUME  ESC:CLOSE HUD"
-                                                     : "ENTER:PLAY  ESC:CLOSE HUD";
+        const char *action = music_hud_action();
+        footer = "ESC:CLOSE HUD";
+        if (action) {
+            snprintf(controls, sizeof(controls), "ENTER:%s  ESC:CLOSE HUD", action);
+            footer = controls;
+        }
     } else if (s_books.music && strcmp(footer, "PLAYING") == 0 &&
                s_world.music != CP_MUSIC_PLAYING) {
         footer = s_music.status ? s_music.status : "PAUSED";
@@ -834,6 +851,22 @@ static void draw_fitted_line(const mu_dc_t *dc, int x, int y, int width, bool he
     } else {
         draw_str(dc, x, y + 2, ink, label, width / 6);
     }
+}
+
+static void draw_reader_music_hud(const mu_dc_t *dc) {
+    mu_area_t area = music_hud_area();
+    mu_rrect(dc, &area, 3, 0x181E32, 0x0E1220);
+    mu_rrect_border(dc, &area, 3, 1, MU_RGB(0xFF7EB6));
+    const char *action = music_hud_action();
+    draw_fitted_line(dc, 9, 121, 102, false, MU_RGB(0xFF9ECB),
+                     action ? s_music.title : "NO TRACK SELECTED");
+    char controls[25];
+    const char *hint = "ESC:CLOSE";
+    if (action) {
+        snprintf(controls, sizeof(controls), "ENTER:%s  ESC:CLOSE", action);
+        hint = controls;
+    }
+    draw_key_hint(dc, 113, 123, MU_RGB(0xE5EBF7), hint);
 }
 
 enum { NOTE_SOURCE_ROWS = 3 };
@@ -1205,9 +1238,9 @@ static void draw_cardputer_avatar(const mu_dc_t *dc, bool bubble_only) {
         if (s_world.screen == CP_SCREEN_NOTE && s_notice.note_save_status) {
             return;
         }
-        if (s_world.screen == CP_SCREEN_HOME && s_books.shelf && s_books.music &&
-            music_hud_visible() && s_music.selected && s_notice.level == CP_NOTIFY_INFO &&
-            strcmp(s_notice.text, s_music.title) == 0) {
+        bool music_shelf = s_world.screen == CP_SCREEN_HOME && s_books.shelf && s_books.music;
+        if ((music_shelf || reader_music_hud()) && music_hud_visible() && s_music.selected &&
+            s_notice.level == CP_NOTIFY_INFO && strcmp(s_notice.text, s_music.title) == 0) {
             return;
         }
         draw_notice(dc, x, y - (s_stage ? 38 : 20), s_world.music_hud ? 50 : 16, false);
@@ -1423,7 +1456,11 @@ static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
     }
     draw_cardputer_avatar(dc, false);
     if (music_hud_visible()) {
-        draw_music_hud(dc, s_world.music);
+        if (reader_music_hud()) {
+            draw_reader_music_hud(dc);
+        } else {
+            draw_music_hud(dc, s_world.music);
+        }
     }
     draw_cardputer_avatar(dc, true);
 #ifdef CONFIG_CLAWPUTER_QEMU
