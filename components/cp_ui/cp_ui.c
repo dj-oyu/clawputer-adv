@@ -1406,8 +1406,9 @@ static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
         clock_text(clock);
         draw_bitmap_text(dc, 8, 22, MU_RGB(0xFFFFFF), clock, 5, 2);
         draw_str(dc, 73, 29, MU_RGB(0x9FD9E8), "UTC", 3);
+        const char *adc = s_hardware.probes[CP_HW_ADC].result;
         char sensor[28];
-        snprintf(sensor, sizeof(sensor), "G1 %s", s_hardware.probes[CP_HW_ADC].result);
+        snprintf(sensor, sizeof(sensor), "G1 %s", *adc ? adc : "--");
         draw_str(dc, 8, 47, MU_RGB(0x5EF29D), sensor, 25);
         if (s_world.music == CP_MUSIC_PLAYING && s_music.selected) {
             draw_text_utf8(dc, 8, 105, false, MU_RGB(0xFF9ECB), s_music.title, 23);
