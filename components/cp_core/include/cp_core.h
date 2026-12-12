@@ -9,6 +9,7 @@ extern "C" {
 
 // Constants mirroring spec/clawputer.qnt
 #define CP_DRAM_LIMIT_KB 334
+enum { CP_EXT_LCD_RESET_GPIO = 3, CP_EXT_LCD_CS_GPIO = 5, CP_EXT_LCD_DC_GPIO = 6 };
 #define CP_MAX_ENDPOINTS 8
 #define CP_MAX_PROBES 4
 #define CP_MAX_NOTE_CELLS 32
@@ -68,6 +69,7 @@ typedef enum {
     CP_QJS_AGENT,
     CP_QJS_NOTE,
     CP_QJS_PROBE,
+    CP_QJS_DIAGNOSTIC,
 } cp_qjs_owner_t;
 
 typedef enum {

@@ -1,7 +1,13 @@
+set(cp_main_sources "main.c" "cp_hw_monitor.c" "cp_wifi_menu.c" "cp_books.c" "cp_music.c" "cp_endpoint_menu.c")
+if(NOT CONFIG_CLAWPUTER_QEMU)
+    list(APPEND cp_main_sources "cp_keyboard.c")
+endif()
+
 idf_component_register(
-    SRCS "main.c"
+    SRCS ${cp_main_sources}
     INCLUDE_DIRS "."
-    REQUIRES cp_core cp_qjs cp_note cp_storage cp_ui cp_audio cp_net ime_core skk_core esp_driver_uart esp_timer esp_partition
+    REQUIRES cp_core cp_qjs cp_note cp_storage cp_ui cp_audio cp_net ime_core skk_core esp_timer esp_partition
+    PRIV_REQUIRES esp_driver_uart esp_driver_usb_serial_jtag esp_app_format esp_driver_i2c esp_driver_gpio esp_adc nvs_flash
 )
 
 set(CP_JP_FONT "${CMAKE_CURRENT_SOURCE_DIR}/../assets/fonts/jp_sans.ttf")

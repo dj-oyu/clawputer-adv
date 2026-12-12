@@ -4,21 +4,37 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef ESP_PLATFORM
 #include <stdatomic.h>
 
+#include "esp_heap_caps.h"
+#ifdef CP_QJS_ARENA_EXPERIMENT
+#include "cp_qjs_pool.h"
+#define CP_QJS_PRIVATE_POOL 1
+#endif
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #else
 #include <time.h>
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#elif defined(__FreeBSD__)
+#include <malloc_np.h>
+#elif defined(_WIN32) || defined(__linux__) || defined(__ANDROID__) || defined(__CYGWIN__) ||      \
+    defined(__GLIBC__) || defined(__wasi__)
+#include <malloc.h>
+#endif
 #endif
 
 #define CP_QJS_MAX_TIMERS 16u
 #define CP_QJS_TIMER_MAX_ARGS 4u
+#define CP_QJS_WATCH_SLICE_MS 20u
+#define CP_QJS_WATCH_JOBS_PER_POLL 16u
 
 typedef struct {
     bool active;
@@ -37,8 +53,10 @@ typedef struct {
     cp_qjs_result_t *out;
     uint64_t start_ms;
     uint64_t deadline_ms;
+    uint64_t slice_end_ms;
     bool timed_out;
     bool cancelled;
+    bool slice_exceeded;
     uint32_t next_timer_id;
     cp_qjs_timer_t timers[CP_QJS_MAX_TIMERS];
     int ledc_ch_pin[CP_QJS_LEDC_MAX_CHANNELS];
@@ -51,6 +69,201 @@ typedef struct {
     atomic_bool wake_callback_done;
 #endif
 } cp_qjs_exec_ctx_t;
+
+typedef struct {
+    size_t live_bytes;
+    size_t peak_bytes;
+#ifdef CP_QJS_PRIVATE_POOL
+    cp_pool_t pool;
+#endif
+} cp_qjs_backing_t;
+
+typedef struct {
+    cp_qjs_exec_ctx_t exec;
+    cp_qjs_backing_t backing;
+    JSRuntime *rt;
+    JSContext *ctx;
+} cp_qjs_vm_t;
+
+struct cp_qjs_watch {
+    cp_qjs_vm_t vm;
+    JSValue value;
+};
+
+static size_t backing_allocated_size(void *ptr) {
+    if (!ptr) {
+        return 0u;
+    }
+#if defined(ESP_PLATFORM)
+    return heap_caps_get_allocated_size(ptr);
+#elif defined(__APPLE__)
+    return malloc_size(ptr);
+#elif defined(_WIN32)
+    return _msize(ptr);
+#elif defined(__linux__) || defined(__ANDROID__) || defined(__CYGWIN__) || defined(__FreeBSD__) || \
+    defined(__GLIBC__) || defined(__wasi__)
+    return malloc_usable_size(ptr);
+#else
+    return 0u;
+#endif
+}
+
+static void backing_add(cp_qjs_backing_t *backing, size_t bytes) {
+    backing->live_bytes += bytes;
+    if (backing->live_bytes > backing->peak_bytes) {
+        backing->peak_bytes = backing->live_bytes;
+    }
+}
+
+/* The measurement firmware observes both the system allocator and private heaps. */
+#ifndef CP_QJS_BACKING_TRACE
+#define CP_QJS_BACKING_TRACE(op, size, live, peak, failed) ((void)0)
+#endif
+
+static size_t backing_size(cp_qjs_backing_t *backing, const void *ptr) {
+#ifdef CP_QJS_PRIVATE_POOL
+    if (backing->pool.result)
+        return pool_usable_size(ptr);
+#else
+    (void)backing;
+#endif
+    return backing_allocated_size((void *)ptr);
+}
+
+static void *backing_allocate(cp_qjs_backing_t *backing, size_t size, bool arena, bool zero) {
+    void *ptr;
+#ifdef CP_QJS_PRIVATE_POOL
+    if (backing->pool.result) {
+        ptr = pool_allocate(&backing->pool, size, arena);
+        if (ptr && zero)
+            memset(ptr, 0, size);
+    } else
+#else
+    (void)arena;
+#endif
+    {
+        ptr = zero ? calloc(1, size) : malloc(size);
+    }
+    backing_add(backing, backing_size(backing, ptr));
+    CP_QJS_BACKING_TRACE(zero ? 'C' : 'M', size, backing->live_bytes, backing->peak_bytes, !ptr);
+    return ptr;
+}
+
+static void *backing_malloc(void *opaque, size_t size) {
+    return backing_allocate(opaque, size, false, false);
+}
+
+static void *backing_calloc(void *opaque, size_t count, size_t size) {
+    if (size && count > SIZE_MAX / size)
+        return NULL;
+    return backing_allocate(opaque, count * size, false, true);
+}
+
+static void backing_free(void *opaque, void *ptr) {
+    if (!ptr)
+        return;
+    cp_qjs_backing_t *backing = opaque;
+    backing->live_bytes -= backing_size(backing, ptr);
+#ifdef CP_QJS_PRIVATE_POOL
+    if (backing->pool.result)
+        pool_release(&backing->pool, ptr);
+    else
+#endif
+        free(ptr);
+    CP_QJS_BACKING_TRACE('F', 0, backing->live_bytes, backing->peak_bytes, false);
+}
+
+static void *backing_realloc(void *opaque, void *ptr, size_t size) {
+    if (size == 0u) {
+        backing_free(opaque, ptr);
+        return NULL;
+    }
+    cp_qjs_backing_t *backing = opaque;
+    size_t old_size = backing_size(backing, ptr);
+#ifdef CP_QJS_PRIVATE_POOL
+    if (backing->pool.result) {
+        /* Preserve alignment and account for BOTH blocks during a move. Never
+         * free the old allocation before the replacement is guaranteed. */
+        if (size <= old_size) {
+            cp_pool_block_t *block = pool_header(ptr);
+            if (size < block->requested)
+                memset(block->data + size, 0, old_size - size);
+            block->requested = (uint32_t)size;
+            CP_QJS_BACKING_TRACE('R', size, backing->live_bytes, backing->peak_bytes, false);
+            return ptr;
+        }
+        void *updated = backing_malloc(opaque, size);
+        if (updated && ptr) {
+            /* QuickJS may extend strings into any advertised slack. */
+            size_t copy = backing->pool.report_usable ? old_size : pool_header(ptr)->requested;
+            memcpy(updated, ptr, copy);
+            backing_free(opaque, ptr);
+        }
+        return updated;
+    }
+#endif
+    void *updated = realloc(ptr, size);
+    if (updated) {
+        backing->live_bytes -= old_size;
+        backing_add(backing, backing_allocated_size(updated));
+    }
+    CP_QJS_BACKING_TRACE('R', size, backing->live_bytes, backing->peak_bytes, !updated);
+    return updated;
+}
+
+#if !defined(ESP_PLATFORM) || defined(CP_QJS_ARENA_EXPERIMENT)
+static size_t backing_usable_size(const void *ptr) { return backing_allocated_size((void *)ptr); }
+#endif
+
+#ifdef CP_QJS_ARENA_EXPERIMENT
+#ifdef CP_QJS_PRIVATE_POOL
+/* The overlay passes the token explicitly, never through a pending size
+ * match. A NULL token begins a claim. Zero bytes cancels an unused token. */
+void cp_qjs_set_claim_hook(JSRuntime *rt, void *(*hook)(void *, void *, size_t));
+
+static void *backing_claim(void *opaque, void *token, size_t bytes) {
+    cp_qjs_backing_t *backing = opaque;
+    cp_pool_t *pool = &backing->pool;
+    if (!token)
+        return pool_claim(pool, bytes);
+    cp_pool_segment_t *s = token;
+    if (!bytes) {
+        if (s->pool != pool || s->used || s == pool->guard)
+            abort();
+        ++pool->result->pool_claim_unused;
+        CP_QJS_CLAIM_TRACE('U', s->bytes);
+        pool_unlink_span(pool, s);
+        return NULL;
+    }
+    void *ptr = pool_allocate_span(pool, bytes, false, s);
+    if (!ptr)
+        abort(); /* The overlay hands back exactly the size already reserved. */
+    memset(ptr, 0, bytes);
+    backing_add(backing, backing_size(backing, ptr));
+    CP_QJS_BACKING_TRACE('C', bytes, backing->live_bytes, backing->peak_bytes, false);
+    return ptr;
+}
+#endif
+
+static void *backing_arena_malloc(void *opaque, size_t size) {
+    return backing_allocate(opaque, size, true, false);
+}
+
+/* Diagnostic constructor generated by quickjs-ng/arena_experiment.py. */
+JSRuntime *cp_qjs_new_runtime(const JSMallocFunctions *mf, void *opaque, unsigned kib,
+                              void *(*arena_malloc)(void *, size_t));
+#endif
+
+static const JSMallocFunctions backing_allocator = {
+    .js_calloc = backing_calloc,
+    .js_malloc = backing_malloc,
+    .js_free = backing_free,
+    .js_realloc = backing_realloc,
+#ifndef ESP_PLATFORM
+    .js_malloc_usable_size = backing_usable_size,
+#endif
+    /* ESP keeps QuickJS's default usable-size policy. The physical accounting is separate. */
+};
 
 static uint64_t default_now_ms(void *user) {
     (void)user;
@@ -157,8 +370,16 @@ static void free_all_timers(JSContext *ctx, cp_qjs_exec_ctx_t *ec) {
     }
 }
 
+static bool ext_lcd_pins_reserved;
+
+void cp_qjs_reserve_ext_lcd_pins(bool reserved) { ext_lcd_pins_reserved = reserved; }
+
 bool cp_qjs_is_internal_pin(int pin) {
     switch (pin) {
+    case CP_EXT_LCD_RESET_GPIO:
+    case CP_EXT_LCD_CS_GPIO:
+    case CP_EXT_LCD_DC_GPIO:
+        return ext_lcd_pins_reserved;
     /* Cardputer ADV LCD SPI (ST7789V2) */
     case 33:
     case 34:
@@ -177,6 +398,9 @@ bool cp_qjs_is_internal_pin(int pin) {
     case 11:
     case 13:
     case 15:
+    /* USB Serial/JTAG */
+    case 19:
+    case 20:
     /* I2S audio / speaker amp */
     case 41:
     case 42:
@@ -234,15 +458,30 @@ static void append_stdout(cp_qjs_result_t *out, const char *s) {
     out->stdout_buf[cur + n] = '\0';
 }
 
-static int interrupt_handler(JSContext *ctx, void *opaque) {
-    (void)ctx;
-    cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)opaque;
+static bool execution_stopped(cp_qjs_exec_ctx_t *ec, uint64_t now) {
+    if (ec->cancelled || ec->timed_out || ec->slice_exceeded) {
+        return true;
+    }
     if (ec->opts.is_cancelled && ec->opts.is_cancelled(ec->opts.user)) {
         ec->cancelled = true;
+        return true;
+    }
+    if (now >= ec->deadline_ms) {
+        ec->timed_out = true;
+        return true;
+    }
+    return false;
+}
+
+static int interrupt_handler(JSContext *ctx, void *opaque) {
+    (void)ctx;
+    cp_qjs_exec_ctx_t *ec = opaque;
+    uint64_t now = exec_now_ms(ec);
+    if (execution_stopped(ec, now)) {
         return 1;
     }
-    if (exec_now_ms(ec) >= ec->deadline_ms) {
-        ec->timed_out = true;
+    if (ec->slice_end_ms && now >= ec->slice_end_ms) {
+        ec->slice_exceeded = true;
         return 1;
     }
     return 0;
@@ -569,10 +808,19 @@ static JSValue js_esp_pins(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     static const int SD_PINS[] = {12, 14, 39, 40};
     static const int KB_PINS[] = {8, 9, 11, 13, 15};
     static const int I2S_PINS[] = {41, 42, 43, 46};
+    static const int USB_PINS[] = {19, 20};
+    static const int EXT_LCD_PINS[] = {CP_EXT_LCD_RESET_GPIO, CP_EXT_LCD_CS_GPIO,
+                                       CP_EXT_LCD_DC_GPIO};
+    int available[sizeof(EXT_PINS) / sizeof(EXT_PINS[0])];
+    size_t available_count = 0;
+    for (size_t i = 0; i < sizeof(EXT_PINS) / sizeof(EXT_PINS[0]); i++) {
+        if (!cp_qjs_is_internal_pin(EXT_PINS[i])) {
+            available[available_count++] = EXT_PINS[i];
+        }
+    }
 
     JSValue obj = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, obj, "ext",
-                      make_int_array(ctx, EXT_PINS, sizeof(EXT_PINS) / sizeof(int)));
+    JS_SetPropertyStr(ctx, obj, "ext", make_int_array(ctx, available, available_count));
     JSValue res = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, res, "lcd",
                       make_int_array(ctx, LCD_PINS, sizeof(LCD_PINS) / sizeof(int)));
@@ -580,6 +828,12 @@ static JSValue js_esp_pins(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     JS_SetPropertyStr(ctx, res, "kb", make_int_array(ctx, KB_PINS, sizeof(KB_PINS) / sizeof(int)));
     JS_SetPropertyStr(ctx, res, "i2s",
                       make_int_array(ctx, I2S_PINS, sizeof(I2S_PINS) / sizeof(int)));
+    JS_SetPropertyStr(ctx, res, "usb",
+                      make_int_array(ctx, USB_PINS, sizeof(USB_PINS) / sizeof(int)));
+    if (ext_lcd_pins_reserved) {
+        JS_SetPropertyStr(ctx, res, "ext_lcd",
+                          make_int_array(ctx, EXT_LCD_PINS, sizeof(EXT_LCD_PINS) / sizeof(int)));
+    }
     JS_SetPropertyStr(ctx, obj, "reserved", res);
     return obj;
 }
@@ -877,6 +1131,20 @@ static JSValue js_ledc_stop(JSContext *ctx, JSValueConst this_val, int argc, JSV
 
 /* ---------- i2c.* (driver/i2c_master) ---------- */
 
+static JSValue js_i2c_diagnostic(JSContext *ctx, JSValueConst this_val, int argc,
+                                 JSValueConst *argv) {
+    (void)this_val;
+    cp_qjs_exec_ctx_t *ec = JS_GetContextOpaque(ctx);
+    int32_t addr;
+    if (argc < 1 || !strict_to_int32(ctx, argv[0], &addr) || addr < 0x08 || addr > 0x77) {
+        return JS_ThrowRangeError(ctx, "invalid I2C address[0x08..0x77]");
+    }
+    if (!check_and_record_pin(ec, CP_PIN_EXT, CP_PIN_OP_READ)) {
+        return JS_ThrowTypeError(ctx, "EACCES: I2C diagnostic blocked by guard");
+    }
+    return JS_NewInt32(ctx, ec->opts.i2c_diagnostic((uint8_t)addr, ec->opts.user));
+}
+
 static JSValue js_i2c_bus_probe(JSContext *ctx, JSValueConst this_val, int argc,
                                 JSValueConst *argv) {
     cp_qjs_exec_ctx_t *ec = (cp_qjs_exec_ctx_t *)JS_GetContextOpaque(ctx);
@@ -1123,68 +1391,114 @@ static const char ASYNC_HELPERS_JS[] =
     "  return true;"
     "};";
 
-static void install_sandbox_globals(JSContext *ctx) {
+static JSValue js_esp_notify(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    cp_qjs_exec_ctx_t *ec = JS_GetContextOpaque(ctx);
+    if (argc != 1 || !JS_IsString(argv[0])) {
+        return JS_ThrowTypeError(ctx, "esp.notify requires a string");
+    }
+    size_t length = 0u;
+    const char *message = JS_ToCStringLen(ctx, &length, argv[0]);
+    if (!message) {
+        return JS_EXCEPTION;
+    }
+    bool valid = length > 0u && length <= CP_QJS_MAX_NOTIFY_BYTES && !memchr(message, '\0', length);
+    bool delivered = valid && ec->opts.notify && ec->opts.notify(message, ec->opts.user);
+    JS_FreeCString(ctx, message);
+    if (!valid) {
+        return JS_ThrowRangeError(ctx, "esp.notify requires 1..%u non-NUL UTF-8 bytes",
+                                  (unsigned)CP_QJS_MAX_NOTIFY_BYTES);
+    }
+    return JS_NewBool(ctx, delivered);
+}
+
+typedef struct {
+    const char *name;
+    JSCFunction *fn;
+    int argc;
+} cp_qjs_binding_t;
+
+static bool install_sandbox_globals(JSContext *ctx) {
+    const cp_qjs_exec_ctx_t *ec = JS_GetContextOpaque(ctx);
+    static const struct {
+        const char *name;
+        const cp_qjs_binding_t bindings[7]; /* Up to six functions and a sentinel. */
+    } modules[] = {
+        {NULL,
+         {{"print", js_print, 1},
+          {"setTimeout", js_set_timeout, 2},
+          {"setInterval", js_set_interval, 2},
+          {"clearTimeout", js_clear_timer, 1},
+          {"clearInterval", js_clear_timer, 1},
+          {"sleep", js_sleep, 1},
+          {0}}},
+        {"console",
+         {{"log", js_print, 1},
+          {"info", js_print, 1},
+          {"warn", js_print, 1},
+          {"error", js_print, 1},
+          {0}}},
+        {"esp",
+         {{"info", js_esp_info, 0},
+          {"heap", js_esp_heap, 0},
+          {"uptimeUs", js_esp_uptime_us, 0},
+          {"pins", js_esp_pins, 0},
+          {"battery", js_esp_battery, 0},
+          {"notify", js_esp_notify, 1},
+          {0}}},
+        {"gpio",
+         {{"config", js_gpio_config, 1},
+          {"get", js_gpio_get, 1},
+          {"set", js_gpio_set, 2},
+          {"isReserved", js_gpio_is_reserved, 1},
+          {0}}},
+        {"ledc",
+         {{"timer", js_ledc_timer, 1},
+          {"channel", js_ledc_channel, 1},
+          {"setDuty", js_ledc_set_duty, 2},
+          {"getDuty", js_ledc_get_duty, 1},
+          {"stop", js_ledc_stop, 2},
+          {0}}},
+        {"i2c", {{"bus", js_i2c_bus, 1}, {0}}},
+        {"adc", {{"readMv", js_adc_read_mv, 2}, {0}}},
+    };
     JSValue global = JS_GetGlobalObject(ctx);
-
-    JS_SetPropertyStr(ctx, global, "print", JS_NewCFunction(ctx, js_print, "print", 1));
-    JS_SetPropertyStr(ctx, global, "setTimeout",
-                      JS_NewCFunction(ctx, js_set_timeout, "setTimeout", 2));
-    JS_SetPropertyStr(ctx, global, "setInterval",
-                      JS_NewCFunction(ctx, js_set_interval, "setInterval", 2));
-    JS_SetPropertyStr(ctx, global, "clearTimeout",
-                      JS_NewCFunction(ctx, js_clear_timer, "clearTimeout", 1));
-    JS_SetPropertyStr(ctx, global, "clearInterval",
-                      JS_NewCFunction(ctx, js_clear_timer, "clearInterval", 1));
-    JS_SetPropertyStr(ctx, global, "sleep", JS_NewCFunction(ctx, js_sleep, "sleep", 1));
-
-    JSValue console_obj = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, console_obj, "log", JS_NewCFunction(ctx, js_print, "log", 1));
-    JS_SetPropertyStr(ctx, console_obj, "info", JS_NewCFunction(ctx, js_print, "info", 1));
-    JS_SetPropertyStr(ctx, console_obj, "warn", JS_NewCFunction(ctx, js_print, "warn", 1));
-    JS_SetPropertyStr(ctx, console_obj, "error", JS_NewCFunction(ctx, js_print, "error", 1));
-    JS_SetPropertyStr(ctx, global, "console", console_obj);
-
-    JSValue esp_obj = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, esp_obj, "info", JS_NewCFunction(ctx, js_esp_info, "info", 0));
-    JS_SetPropertyStr(ctx, esp_obj, "heap", JS_NewCFunction(ctx, js_esp_heap, "heap", 0));
-    JS_SetPropertyStr(ctx, esp_obj, "uptimeUs",
-                      JS_NewCFunction(ctx, js_esp_uptime_us, "uptimeUs", 0));
-    JS_SetPropertyStr(ctx, esp_obj, "pins", JS_NewCFunction(ctx, js_esp_pins, "pins", 0));
-    JS_SetPropertyStr(ctx, esp_obj, "battery", JS_NewCFunction(ctx, js_esp_battery, "battery", 0));
-    JS_SetPropertyStr(ctx, global, "esp", esp_obj);
-
-    JSValue gpio_obj = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, gpio_obj, "config", JS_NewCFunction(ctx, js_gpio_config, "config", 1));
-    JS_SetPropertyStr(ctx, gpio_obj, "get", JS_NewCFunction(ctx, js_gpio_get, "get", 1));
-    JS_SetPropertyStr(ctx, gpio_obj, "set", JS_NewCFunction(ctx, js_gpio_set, "set", 2));
-    JS_SetPropertyStr(ctx, gpio_obj, "isReserved",
-                      JS_NewCFunction(ctx, js_gpio_is_reserved, "isReserved", 1));
-    JS_SetPropertyStr(ctx, global, "gpio", gpio_obj);
-
-    JSValue ledc_obj = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, ledc_obj, "timer", JS_NewCFunction(ctx, js_ledc_timer, "timer", 1));
-    JS_SetPropertyStr(ctx, ledc_obj, "channel",
-                      JS_NewCFunction(ctx, js_ledc_channel, "channel", 1));
-    JS_SetPropertyStr(ctx, ledc_obj, "setDuty",
-                      JS_NewCFunction(ctx, js_ledc_set_duty, "setDuty", 2));
-    JS_SetPropertyStr(ctx, ledc_obj, "getDuty",
-                      JS_NewCFunction(ctx, js_ledc_get_duty, "getDuty", 1));
-    JS_SetPropertyStr(ctx, ledc_obj, "stop", JS_NewCFunction(ctx, js_ledc_stop, "stop", 2));
-    JS_SetPropertyStr(ctx, global, "ledc", ledc_obj);
-
-    JSValue i2c_obj = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, i2c_obj, "bus", JS_NewCFunction(ctx, js_i2c_bus, "bus", 1));
-    JS_SetPropertyStr(ctx, global, "i2c", i2c_obj);
-
-    JSValue adc_obj = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, adc_obj, "readMv", JS_NewCFunction(ctx, js_adc_read_mv, "readMv", 2));
-    JS_SetPropertyStr(ctx, global, "adc", adc_obj);
-
+    if (JS_IsException(global))
+        return false;
+    bool ok = true;
+    for (size_t i = 0; ok && i < sizeof(modules) / sizeof(modules[0]); ++i) {
+        const char *name = modules[i].name;
+        JSValue target = name ? JS_NewObject(ctx) : JS_DupValue(ctx, global);
+        if (JS_IsException(target)) {
+            ok = false;
+            break;
+        }
+        for (const cp_qjs_binding_t *b = modules[i].bindings; b->name; ++b) {
+            JSValue fn = JS_NewCFunction(ctx, b->fn, b->name, b->argc);
+            if (JS_IsException(fn) || JS_SetPropertyStr(ctx, target, b->name, fn) < 0) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok && ec->world->qjs == CP_QJS_DIAGNOSTIC && ec->opts.i2c_diagnostic && name &&
+            strcmp(name, "i2c") == 0) {
+            JSValue fn = JS_NewCFunction(ctx, js_i2c_diagnostic, "probeAddress", 1);
+            ok = !JS_IsException(fn) && JS_SetPropertyStr(ctx, target, "probeAddress", fn) >= 0;
+        }
+        /* JS_SetPropertyStr consumes its value even on failure. */
+        if (ok && name)
+            ok = JS_SetPropertyStr(ctx, global, name, target) >= 0;
+        else
+            JS_FreeValue(ctx, target);
+    }
     JS_FreeValue(ctx, global);
-
+    if (!ok || JS_HasException(ctx))
+        return false;
     JSValue hv =
         JS_Eval(ctx, ASYNC_HELPERS_JS, strlen(ASYNC_HELPERS_JS), "<cp_qjs>", JS_EVAL_TYPE_GLOBAL);
+    bool installed = !JS_IsException(hv) && !JS_HasException(ctx);
     JS_FreeValue(ctx, hv);
+    return installed;
 }
 
 static void copy_js_value_str(JSContext *ctx, JSValueConst val, char *dst, size_t dst_size) {
@@ -1220,257 +1534,395 @@ static void copy_js_value_str(JSContext *ctx, JSValueConst val, char *dst, size_
     }
 }
 
-bool cp_qjs_eval_cells(cp_world_t *world, cp_qjs_owner_t owner, const char *const *cells,
-                       size_t count, const cp_qjs_opts_t *opts, cp_qjs_result_t *out) {
-    if (!world || !out || (!cells && count > 0u)) {
-        return false;
+static void finish_vm(cp_qjs_vm_t *vm, bool ok) {
+    cp_qjs_exec_ctx_t *ec = &vm->exec;
+    cp_qjs_result_t *out = ec->out;
+#ifdef ESP_PLATFORM
+    if (ec->wake_timer) {
+        esp_timer_delete(ec->wake_timer);
+        vSemaphoreDelete(ec->wake_signal);
     }
+#endif
+    if (vm->ctx) {
+        free_all_timers(vm->ctx, ec);
+    }
+    if (vm->rt) {
+        JSMemoryUsage usage;
+        JS_ComputeMemoryUsage(vm->rt, &usage);
+        out->mem_used_bytes = (size_t)usage.malloc_size;
+    }
+    uint64_t end_ms = exec_now_ms(ec);
+    out->elapsed_ms = (end_ms >= ec->start_ms) ? (uint32_t)(end_ms - ec->start_ms) : 0u;
+    out->ok = ok;
+    if (vm->ctx) {
+        JS_FreeContext(vm->ctx);
+    }
+    if (vm->rt) {
+        JS_FreeRuntime(vm->rt);
+    }
+    out->backing_peak_bytes = vm->backing.peak_bytes;
+    out->backing_retained_bytes = vm->backing.live_bytes;
+#ifdef CP_QJS_PRIVATE_POOL
+    pool_close(&vm->backing.pool);
+#endif
+    cp_apply(ec->world, (cp_event_t){CP_EV_QJS_FINISH, ok ? 0 : 1, 0});
+}
+
+static bool start_vm(cp_qjs_vm_t *vm, cp_world_t *world, cp_qjs_owner_t owner,
+                     const cp_qjs_opts_t *opts, cp_qjs_result_t *out) {
     memset(out, 0, sizeof(*out));
     out->failed_cell = -1;
-
-    cp_qjs_exec_ctx_t ec;
-    memset(&ec, 0, sizeof(ec));
-#ifdef ESP_PLATFORM
-    atomic_init(&ec.wake_callback_done, false);
-#endif
-    ec.world = world;
-    ec.out = out;
-    for (size_t c = 0; c < CP_QJS_LEDC_MAX_CHANNELS; c++) {
-        ec.ledc_ch_pin[c] = -1;
-        ec.ledc_ch_timer[c] = 0;
-    }
-    for (size_t tm = 0; tm < CP_QJS_LEDC_MAX_TIMERS; tm++) {
-        ec.ledc_timer_bits[tm] = 14u;
-    }
-    if (opts) {
-        ec.opts = *opts;
-    }
-    cp_qjs_default_hw_opts(&ec.opts);
-    if (ec.opts.mem_limit_bytes == 0u) {
-        ec.opts.mem_limit_bytes = CP_QJS_DEFAULT_MEM_LIMIT_BYTES;
-    }
-    if (ec.opts.stack_limit_bytes == 0u) {
-        ec.opts.stack_limit_bytes = CP_QJS_DEFAULT_STACK_LIMIT_BYTES;
-    }
-    if (ec.opts.timeout_ms == 0u) {
-        ec.opts.timeout_ms = CP_QJS_DEFAULT_TIMEOUT_MS;
-    }
-
-    cp_event_t start_ev = {CP_EV_QJS_START, (int)owner, 0};
-    if (!cp_apply(world, start_ev)) {
+    if (!cp_apply(world, (cp_event_t){CP_EV_QJS_START, (int)owner, 0})) {
         out->rejected_by_core = true;
         snprintf(out->error, sizeof(out->error), "QJS denied by cp_core (busy or DRAM limit)");
         return false;
     }
+    cp_qjs_exec_ctx_t *ec = &vm->exec;
+#ifdef ESP_PLATFORM
+    atomic_init(&ec->wake_callback_done, false);
+#endif
+    ec->world = world;
+    ec->out = out;
+    for (size_t c = 0; c < CP_QJS_LEDC_MAX_CHANNELS; c++) {
+        ec->ledc_ch_pin[c] = -1;
+    }
+    for (size_t tm = 0; tm < CP_QJS_LEDC_MAX_TIMERS; tm++) {
+        ec->ledc_timer_bits[tm] = 14u;
+    }
+    if (opts) {
+        ec->opts = *opts;
+    }
+    cp_qjs_default_hw_opts(&ec->opts);
+    if (ec->opts.mem_limit_bytes == 0u) {
+        ec->opts.mem_limit_bytes = CP_QJS_DEFAULT_MEM_LIMIT_BYTES;
+    }
+    if (ec->opts.stack_limit_bytes == 0u) {
+        ec->opts.stack_limit_bytes = CP_QJS_DEFAULT_STACK_LIMIT_BYTES;
+    }
+    if (ec->opts.timeout_ms == 0u) {
+        ec->opts.timeout_ms = CP_QJS_DEFAULT_TIMEOUT_MS;
+    }
+    ec->start_ms = exec_now_ms(ec);
+    ec->deadline_ms = ec->start_ms + (uint64_t)ec->opts.timeout_ms;
 
-    ec.start_ms = exec_now_ms(&ec);
-    ec.deadline_ms = ec.start_ms + (uint64_t)ec.opts.timeout_ms;
-
-    JSRuntime *rt = JS_NewRuntime();
-    if (!rt) {
-        snprintf(out->error, sizeof(out->error), "JS_NewRuntime failed");
-        cp_event_t fin = {CP_EV_QJS_FINISH, 1, 0};
-        cp_apply(world, fin);
+#ifdef CP_QJS_ARENA_EXPERIMENT
+    JSMallocFunctions allocator = backing_allocator;
+    if ((ec->opts.guard_large_slot && !ec->opts.segmented_pool) ||
+        (ec->opts.preclaim_8k && !ec->opts.guard_large_slot)) {
+        snprintf(out->error, sizeof(out->error), "Invalid QuickJS pool guard options");
+        finish_vm(vm, false);
         return false;
     }
+#ifdef CP_QJS_PRIVATE_POOL
+    if (ec->opts.segmented_pool &&
+        (!pool_open(&vm->backing.pool, out, ec->opts.esp_usable_size) ||
+         (ec->opts.guard_large_slot && !pool_hold_guard(&vm->backing.pool)))) {
+        snprintf(out->error, sizeof(out->error), "QuickJS private pool admission failed");
+        finish_vm(vm, false);
+        return false;
+    }
+    if (ec->opts.esp_usable_size) {
+        allocator.js_malloc_usable_size =
+            ec->opts.segmented_pool ? pool_usable_size : backing_usable_size;
+    } else if (ec->opts.segmented_pool) {
+        allocator.js_malloc_usable_size = NULL;
+    }
+#else
+    if (ec->opts.segmented_pool) {
+        snprintf(out->error, sizeof(out->error), "QuickJS private pool requires ESP-IDF");
+        finish_vm(vm, false);
+        return false;
+    }
+#endif
+    vm->rt = cp_qjs_new_runtime(&allocator, &vm->backing, ec->opts.arena_kib, backing_arena_malloc);
+#else
+    vm->rt = JS_NewRuntime2(&backing_allocator, &vm->backing);
+#endif
+    if (!vm->rt) {
+        snprintf(out->error, sizeof(out->error), "JS_NewRuntime failed");
+        finish_vm(vm, false);
+        return false;
+    }
+    JS_SetMemoryLimit(vm->rt, ec->opts.mem_limit_bytes);
+#ifdef CP_QJS_PRIVATE_POOL
+    if (ec->opts.preclaim_8k)
+        cp_qjs_set_claim_hook(vm->rt, backing_claim);
+#endif
+    JS_SetMaxStackSize(vm->rt, ec->opts.stack_limit_bytes);
+    JS_SetInterruptHandler(vm->rt, interrupt_handler, ec);
 
-    JS_SetMemoryLimit(rt, ec.opts.mem_limit_bytes);
-    JS_SetMaxStackSize(rt, ec.opts.stack_limit_bytes);
-    JS_SetInterruptHandler(rt, interrupt_handler, &ec);
-
-    JSContext *ctx = JS_NewContextRaw(rt);
+    vm->ctx = JS_NewContextRaw(vm->rt);
+    JSContext *ctx = vm->ctx;
     if (!ctx) {
-        JS_FreeRuntime(rt);
         snprintf(out->error, sizeof(out->error), "JS_NewContextRaw failed");
-        cp_event_t fin = {CP_EV_QJS_FINISH, 1, 0};
-        cp_apply(world, fin);
+        finish_vm(vm, false);
         return false;
     }
     if (JS_AddIntrinsicBaseObjects(ctx) < 0 || JS_AddIntrinsicEval(ctx) < 0 ||
         JS_AddIntrinsicRegExp(ctx) < 0 || JS_AddIntrinsicJSON(ctx) < 0 ||
         JS_AddIntrinsicMapSet(ctx) < 0 || JS_AddIntrinsicTypedArrays(ctx) < 0 ||
         JS_AddIntrinsicPromise(ctx) < 0) {
-        JS_FreeContext(ctx);
-        JS_FreeRuntime(rt);
         snprintf(out->error, sizeof(out->error), "JS_AddIntrinsic failed (OOM)");
-        cp_event_t fin = {CP_EV_QJS_FINISH, 1, 0};
-        cp_apply(world, fin);
+        finish_vm(vm, false);
         return false;
     }
+    JS_SetContextOpaque(ctx, ec);
+    bool globals_ok = install_sandbox_globals(ctx);
+    if (!globals_ok) {
+        snprintf(out->error, sizeof(out->error),
+                 "QuickJS sandbox globals/helpers initialization failed");
+        finish_vm(vm, false);
+        return false;
+    }
+    return true;
+}
 
-    JS_SetContextOpaque(ctx, &ec);
-    install_sandbox_globals(ctx);
+static void record_error(cp_qjs_vm_t *vm, JSContext *ctx, int cell) {
+    cp_qjs_exec_ctx_t *ec = &vm->exec;
+    cp_qjs_result_t *out = ec->out;
+    out->failed_cell = cell;
+    if (ec->cancelled) {
+        snprintf(out->error, sizeof(out->error), "CancelledError: interrupted by user");
+    } else if (ec->timed_out) {
+        out->timed_out = true;
+        snprintf(out->error, sizeof(out->error), "TimeoutError: execution exceeded %ums",
+                 (unsigned)ec->opts.timeout_ms);
+    } else if (ec->slice_exceeded) {
+        snprintf(out->error, sizeof(out->error),
+                 "TimeoutError: watch callback must yield within %ums",
+                 (unsigned)CP_QJS_WATCH_SLICE_MS);
+    }
+    if (ctx) {
+        JSValue exc = JS_GetException(ctx);
+        if (!ec->cancelled && !ec->timed_out && !ec->slice_exceeded) {
+            copy_js_value_str(vm->ctx, exc, out->error, sizeof(out->error));
+        }
+        JS_FreeValue(ctx, exc);
+    }
+}
 
-    bool all_ok = true;
-    for (size_t i = 0; i < count; i++) {
+static bool call_timer(cp_qjs_vm_t *vm, cp_qjs_timer_t *timer, uint64_t now) {
+    JSContext *ctx = vm->ctx;
+    JSValue cb = JS_DupValue(ctx, timer->callback);
+    int argc = timer->argc;
+    JSValue argv[CP_QJS_TIMER_MAX_ARGS];
+    for (int a = 0; a < argc; a++) {
+        argv[a] = JS_DupValue(ctx, timer->argv[a]);
+    }
+    if (timer->is_interval) {
+        timer->due_ms = now + (uint64_t)timer->interval_ms;
+    } else {
+        free_timer_slot(ctx, timer);
+    }
+    JSValue result = JS_Call(ctx, cb, JS_UNDEFINED, argc, argc > 0 ? argv : NULL);
+    JS_FreeValue(ctx, cb);
+    for (int a = 0; a < argc; a++) {
+        JS_FreeValue(ctx, argv[a]);
+    }
+    bool ok = !JS_IsException(result);
+    JS_FreeValue(ctx, result);
+    return ok;
+}
+
+typedef enum { QJS_WAIT, QJS_DONE, QJS_ERROR } cp_qjs_progress_t;
+
+/* Drain Promise jobs before each timer. A zero wait asks the caller to pump again. */
+static cp_qjs_progress_t pump_cell(cp_qjs_vm_t *vm, JSValue value, int cell, bool capture_value,
+                                   bool watch, uint32_t *wait_ms) {
+    cp_qjs_exec_ctx_t *ec = &vm->exec;
+    JSContext *ctx = vm->ctx;
+    unsigned jobs = 0u;
+    for (;;) {
+        if (watch) {
+            uint64_t now = exec_now_ms(ec);
+            if (execution_stopped(ec, now)) {
+                record_error(vm, NULL, cell);
+                return QJS_ERROR;
+            }
+            if (now >= ec->slice_end_ms) {
+                *wait_ms = 0u;
+                return QJS_WAIT;
+            }
+        }
+        JSContext *job_ctx = NULL;
+        int rc = JS_ExecutePendingJob(vm->rt, &job_ctx);
+        while (rc > 0) {
+            if (watch &&
+                (++jobs >= CP_QJS_WATCH_JOBS_PER_POLL || exec_now_ms(ec) >= ec->slice_end_ms)) {
+                *wait_ms = 0u;
+                return QJS_WAIT;
+            }
+            rc = JS_ExecutePendingJob(vm->rt, &job_ctx);
+        }
+        if (rc < 0) {
+            record_error(vm, job_ctx ? job_ctx : ctx, cell);
+            return QJS_ERROR;
+        }
+        if (ec->cancelled || ec->timed_out || ec->slice_exceeded) {
+            record_error(vm, NULL, cell);
+            return QJS_ERROR;
+        }
+        JSPromiseStateEnum state = JS_PromiseState(ctx, value);
+        if (state == JS_PROMISE_REJECTED) {
+            ec->out->failed_cell = cell;
+            JSValue reason = JS_PromiseResult(ctx, value);
+            copy_js_value_str(ctx, reason, ec->out->error, sizeof(ec->out->error));
+            JS_FreeValue(ctx, reason);
+            return QJS_ERROR;
+        }
+        if (state == JS_PROMISE_FULFILLED) {
+            if (capture_value) {
+                JSValue result = JS_PromiseResult(ctx, value);
+                copy_js_value_str(ctx, result, ec->out->value, sizeof(ec->out->value));
+                JS_FreeValue(ctx, result);
+            }
+            return QJS_DONE;
+        }
+        uint64_t now = exec_now_ms(ec);
+        if (execution_stopped(ec, now)) {
+            record_error(vm, NULL, cell);
+            return QJS_ERROR;
+        }
+        cp_qjs_timer_t *next = NULL;
+        for (size_t i = 0; i < CP_QJS_MAX_TIMERS; i++) {
+            cp_qjs_timer_t *timer = &ec->timers[i];
+            if (timer->active && (!next || timer->due_ms < next->due_ms ||
+                                  (timer->due_ms == next->due_ms && timer->id < next->id))) {
+                next = timer;
+            }
+        }
+        if (!next) {
+            if (watch && state == JS_PROMISE_PENDING) {
+                ec->out->failed_cell = cell;
+                snprintf(ec->out->error, sizeof(ec->out->error),
+                         "Watch Promise has no pending timers");
+                return QJS_ERROR;
+            }
+            if (capture_value && state == JS_PROMISE_NOT_A_PROMISE) {
+                copy_js_value_str(ctx, value, ec->out->value, sizeof(ec->out->value));
+            }
+            return QJS_DONE;
+        }
+        if (next->due_ms > now) {
+            uint64_t wake = next->due_ms < ec->deadline_ms ? next->due_ms : ec->deadline_ms;
+            *wait_ms = (uint32_t)(wake - now);
+            return QJS_WAIT;
+        }
+        if (watch && now >= ec->slice_end_ms) {
+            *wait_ms = 0u;
+            return QJS_WAIT;
+        }
+        if (!call_timer(vm, next, now)) {
+            record_error(vm, ctx, cell);
+            return QJS_ERROR;
+        }
+        if (watch && ++jobs >= CP_QJS_WATCH_JOBS_PER_POLL) {
+            *wait_ms = 0u;
+            return QJS_WAIT;
+        }
+    }
+}
+
+bool cp_qjs_eval_cells(cp_world_t *world, cp_qjs_owner_t owner, const char *const *cells,
+                       size_t count, const cp_qjs_opts_t *opts, cp_qjs_result_t *out) {
+    if (!world || !out || (!cells && count > 0u)) {
+        return false;
+    }
+    cp_qjs_vm_t vm = {0};
+    if (!start_vm(&vm, world, owner, opts, out)) {
+        return false;
+    }
+    bool ok = true;
+    for (size_t i = 0; i < count && ok; i++) {
         const char *code = cells[i] ? cells[i] : "";
-        char filename[24];
+        char filename[32];
         snprintf(filename, sizeof(filename), "<cell:%zu>", i);
-
-        JSValue val = JS_Eval(ctx, code, strlen(code), filename, JS_EVAL_TYPE_GLOBAL);
-        if (JS_IsException(val)) {
-            all_ok = false;
-            out->failed_cell = (int)i;
-            JSValue exc = JS_GetException(ctx);
-            if (ec.timed_out) {
-                out->timed_out = true;
-                snprintf(out->error, sizeof(out->error), "TimeoutError: execution exceeded %ums",
-                         (unsigned)ec.opts.timeout_ms);
-            } else if (ec.cancelled) {
-                snprintf(out->error, sizeof(out->error), "CancelledError: interrupted by user");
-            } else {
-                copy_js_value_str(ctx, exc, out->error, sizeof(out->error));
+        JSValue value = JS_Eval(vm.ctx, code, strlen(code), filename, JS_EVAL_TYPE_GLOBAL);
+        if (JS_IsException(value)) {
+            record_error(&vm, vm.ctx, (int)i);
+            ok = false;
+        } else {
+            uint32_t wait_ms = 0u;
+            cp_qjs_progress_t state;
+            while ((state = pump_cell(&vm, value, (int)i, i + 1u == count, false, &wait_ms)) ==
+                   QJS_WAIT) {
+                exec_sleep_ms(&vm.exec, wait_ms);
             }
-            JS_FreeValue(ctx, exc);
-            JS_FreeValue(ctx, val);
-            break;
+            ok = state == QJS_DONE;
         }
-
-        /* Pump Promise microtasks + due timers until settled (or timeout/cancel). */
-        bool is_prom = (JS_PromiseState(ctx, val) != JS_PROMISE_NOT_A_PROMISE);
-        while (true) {
-            JSContext *jctx = NULL;
-            int jrc = 0;
-            while ((jrc = JS_ExecutePendingJob(rt, &jctx)) > 0) {
-            }
-            if (jrc < 0) {
-                all_ok = false;
-                out->failed_cell = (int)i;
-                JSValue exc = JS_GetException(jctx ? jctx : ctx);
-                copy_js_value_str(ctx, exc, out->error, sizeof(out->error));
-                JS_FreeValue(ctx, exc);
-                break;
-            }
-            if (is_prom && JS_PromiseState(ctx, val) != JS_PROMISE_PENDING) {
-                break;
-            }
-            uint64_t now = exec_now_ms(&ec);
-            if (ec.opts.is_cancelled && ec.opts.is_cancelled(ec.opts.user)) {
-                ec.cancelled = true;
-                all_ok = false;
-                out->failed_cell = (int)i;
-                snprintf(out->error, sizeof(out->error), "CancelledError: interrupted by user");
-                break;
-            }
-            if (now >= ec.deadline_ms) {
-                ec.timed_out = true;
-                all_ok = false;
-                out->failed_cell = (int)i;
-                snprintf(out->error, sizeof(out->error), "TimeoutError: execution exceeded %ums",
-                         (unsigned)ec.opts.timeout_ms);
-                break;
-            }
-            uint64_t next_due = UINT64_MAX;
-            int due_idx = -1;
-            for (size_t t = 0; t < CP_QJS_MAX_TIMERS; t++) {
-                if (!ec.timers[t].active) {
-                    continue;
-                }
-                if (ec.timers[t].due_ms <= now) {
-                    if (due_idx < 0 || ec.timers[t].due_ms < ec.timers[due_idx].due_ms ||
-                        (ec.timers[t].due_ms == ec.timers[due_idx].due_ms &&
-                         ec.timers[t].id < ec.timers[due_idx].id)) {
-                        due_idx = (int)t;
-                    }
-                } else if (ec.timers[t].due_ms < next_due) {
-                    next_due = ec.timers[t].due_ms;
-                }
-            }
-            if (due_idx >= 0) {
-                cp_qjs_timer_t *tmr = &ec.timers[due_idx];
-                JSValue cb = JS_DupValue(ctx, tmr->callback);
-                int call_argc = tmr->argc;
-                JSValue call_argv[CP_QJS_TIMER_MAX_ARGS];
-                for (int a = 0; a < call_argc; a++) {
-                    call_argv[a] = JS_DupValue(ctx, tmr->argv[a]);
-                }
-                if (tmr->is_interval) {
-                    tmr->due_ms = now + (uint64_t)tmr->interval_ms;
-                } else {
-                    free_timer_slot(ctx, tmr);
-                }
-                JSValue cres =
-                    JS_Call(ctx, cb, JS_UNDEFINED, call_argc, call_argc > 0 ? call_argv : NULL);
-                JS_FreeValue(ctx, cb);
-                for (int a = 0; a < call_argc; a++) {
-                    JS_FreeValue(ctx, call_argv[a]);
-                }
-                if (JS_IsException(cres)) {
-                    all_ok = false;
-                    out->failed_cell = (int)i;
-                    JSValue exc = JS_GetException(ctx);
-                    copy_js_value_str(ctx, exc, out->error, sizeof(out->error));
-                    JS_FreeValue(ctx, exc);
-                    JS_FreeValue(ctx, cres);
-                    break;
-                }
-                JS_FreeValue(ctx, cres);
-                /* Drain Promise microtasks after every single macrotask */
-                continue;
-            }
-            if (next_due == UINT64_MAX) {
-                break;
-            }
-            uint64_t wait_ms = next_due - now;
-            if (now + wait_ms > ec.deadline_ms) {
-                wait_ms = ec.deadline_ms - now;
-            }
-            exec_sleep_ms(&ec, (uint32_t)wait_ms);
-        }
-
-        if (!all_ok) {
-            JS_FreeValue(ctx, val);
-            break;
-        }
-
-        if (is_prom) {
-            JSPromiseStateEnum pst = JS_PromiseState(ctx, val);
-            if (pst == JS_PROMISE_REJECTED) {
-                all_ok = false;
-                out->failed_cell = (int)i;
-                JSValue reason = JS_PromiseResult(ctx, val);
-                copy_js_value_str(ctx, reason, out->error, sizeof(out->error));
-                JS_FreeValue(ctx, reason);
-                JS_FreeValue(ctx, val);
-                break;
-            }
-            if (pst == JS_PROMISE_FULFILLED && i + 1u == count) {
-                JSValue res_val = JS_PromiseResult(ctx, val);
-                copy_js_value_str(ctx, res_val, out->value, sizeof(out->value));
-                JS_FreeValue(ctx, res_val);
-            }
-        } else if (i + 1u == count) {
-            copy_js_value_str(ctx, val, out->value, sizeof(out->value));
-        }
-        JS_FreeValue(ctx, val);
+        JS_FreeValue(vm.ctx, value);
     }
-
-#ifdef ESP_PLATFORM
-    if (ec.wake_timer) {
-        esp_timer_delete(ec.wake_timer);
-        vSemaphoreDelete(ec.wake_signal);
-    }
-#endif
-    free_all_timers(ctx, &ec);
-
-    JSMemoryUsage usage;
-    JS_ComputeMemoryUsage(rt, &usage);
-    out->mem_used_bytes = (size_t)usage.malloc_size;
-
-    uint64_t end_ms = exec_now_ms(&ec);
-    out->elapsed_ms = (end_ms >= ec.start_ms) ? (uint32_t)(end_ms - ec.start_ms) : 0u;
-    out->ok = all_ok;
-
-    JS_FreeContext(ctx);
-    JS_FreeRuntime(rt);
-
-    cp_event_t fin = {CP_EV_QJS_FINISH, all_ok ? 0 : 1, 0};
-    cp_apply(world, fin);
-    return all_ok;
+    finish_vm(&vm, ok);
+    return ok;
 }
 
 bool cp_qjs_eval(cp_world_t *world, cp_qjs_owner_t owner, const char *code,
                  const cp_qjs_opts_t *opts, cp_qjs_result_t *out) {
     const char *cells[1] = {code ? code : ""};
     return cp_qjs_eval_cells(world, owner, cells, 1u, opts, out);
+}
+
+cp_qjs_watch_t *cp_qjs_watch_start(cp_world_t *world, const char *code, const cp_qjs_opts_t *opts,
+                                   cp_qjs_result_t *out) {
+    if (!world || !code || !out) {
+        return NULL;
+    }
+    cp_qjs_watch_t *watch = calloc(1u, sizeof(*watch));
+    if (!watch) {
+        memset(out, 0, sizeof(*out));
+        out->failed_cell = -1;
+        snprintf(out->error, sizeof(out->error), "Watch allocation failed");
+        return NULL;
+    }
+    if (!start_vm(&watch->vm, world, CP_QJS_PROBE, opts, out)) {
+        free(watch);
+        return NULL;
+    }
+
+    cp_qjs_exec_ctx_t *ec = &watch->vm.exec;
+    ec->slice_end_ms = exec_now_ms(ec) + CP_QJS_WATCH_SLICE_MS;
+    watch->value = JS_Eval(watch->vm.ctx, code, strlen(code), "<watch>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(watch->value)) {
+        record_error(&watch->vm, watch->vm.ctx, 0);
+        finish_vm(&watch->vm, false);
+        free(watch);
+        return NULL;
+    }
+    return watch;
+}
+
+static void finish_watch(cp_qjs_watch_t **watch, bool ok) {
+    cp_qjs_watch_t *job = *watch;
+    JS_FreeValue(job->vm.ctx, job->value);
+    finish_vm(&job->vm, ok);
+    free(job);
+    *watch = NULL;
+}
+
+uint32_t cp_qjs_watch_poll(cp_qjs_watch_t **watch) {
+    if (!watch || !*watch) {
+        return 0u;
+    }
+    cp_qjs_vm_t *vm = &(*watch)->vm;
+    cp_qjs_exec_ctx_t *ec = &vm->exec;
+    ec->slice_end_ms = exec_now_ms(ec) + CP_QJS_WATCH_SLICE_MS;
+    JS_UpdateStackTop(vm->rt);
+    uint32_t wait_ms = 0u;
+    cp_qjs_progress_t state = pump_cell(vm, (*watch)->value, 0, true, true, &wait_ms);
+    if (ec->cancelled || ec->timed_out || ec->slice_exceeded) {
+        record_error(vm, NULL, 0);
+        state = QJS_ERROR;
+    }
+    if (state != QJS_WAIT) {
+        finish_watch(watch, state == QJS_DONE);
+    }
+    return wait_ms;
+}
+
+void cp_qjs_watch_stop(cp_qjs_watch_t **watch) {
+    if (watch && *watch) {
+        (*watch)->vm.exec.cancelled = true;
+        record_error(&(*watch)->vm, NULL, 0);
+        finish_watch(watch, false);
+    }
 }

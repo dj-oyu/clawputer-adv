@@ -23,6 +23,7 @@ typedef struct {
     int channels;
     uint32_t position_ms;
     void *mp3_dec;
+    void *mp3_workspace;
     void *opus_dec;
 } cp_audio_t;
 

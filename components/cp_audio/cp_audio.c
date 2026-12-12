@@ -20,6 +20,8 @@ static void free_decoders(cp_audio_t *a) {
         free(a->mp3_dec);
         a->mp3_dec = NULL;
     }
+    free(a->mp3_workspace);
+    a->mp3_workspace = NULL;
     if (a->opus_dec) {
         opus_decoder_destroy((OpusDecoder *)a->opus_dec);
         a->opus_dec = NULL;
@@ -57,12 +59,13 @@ bool cp_audio_sync_world(cp_audio_t *a, const cp_world_t *w, cp_audio_codec_t co
     free_decoders(a);
     a->codec = codec;
     if (codec == CP_CODEC_MP3) {
-        mp3dec_t *dec = (mp3dec_t *)calloc(1, sizeof(mp3dec_t));
-        if (!dec) {
+        a->mp3_dec = calloc(1, sizeof(mp3dec_t));
+        a->mp3_workspace = malloc(mp3dec_workspace_size());
+        if (!a->mp3_dec || !a->mp3_workspace) {
+            free_decoders(a);
             return false;
         }
-        mp3dec_init(dec);
-        a->mp3_dec = dec;
+        mp3dec_init(a->mp3_dec);
         a->active = true;
         return true;
     }
@@ -81,12 +84,13 @@ bool cp_audio_sync_world(cp_audio_t *a, const cp_world_t *w, cp_audio_codec_t co
 
 int cp_audio_decode_mp3(cp_audio_t *a, const uint8_t *data, int len, int16_t *pcm_out,
                         int *out_consumed) {
-    if (!a || !a->mp3_dec || !data || len <= 0 || !pcm_out) {
+    if (!a || !a->mp3_dec || !a->mp3_workspace || !data || len <= 0 || !pcm_out) {
         return 0;
     }
     mp3dec_frame_info_t info;
     memset(&info, 0, sizeof(info));
-    int samples = mp3dec_decode_frame((mp3dec_t *)a->mp3_dec, data, len, pcm_out, &info);
+    int samples =
+        mp3dec_decode_frame_workspace(a->mp3_dec, data, len, pcm_out, &info, a->mp3_workspace);
     if (out_consumed) {
         *out_consumed = info.frame_bytes;
     }

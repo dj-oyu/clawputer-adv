@@ -77,7 +77,7 @@ static int bg_dram_kb(const cp_world_t *w) {
 
 int cp_dram_used_kb(const cp_world_t *w) {
     return 78 + (w->wifi_on ? 37 : 0) + (w->ext_lcd ? 12 : 0) + bg_dram_kb(w) +
-           (cp_avatar_pose(w) == CP_AVATAR_3D ? 68 : 6) + (w->music == CP_MUSIC_PLAYING ? 38 : 4) +
+           (cp_avatar_pose(w) == CP_AVATAR_3D ? 68 : 6) + (w->music == CP_MUSIC_PLAYING ? 46 : 4) +
            (w->screen == CP_SCREEN_EPUB ? 44 : 0) + (w->tls_active ? 54 : 0) +
            (w->qjs != CP_QJS_NONE ? 62 : 0);
 }
@@ -129,7 +129,7 @@ bool cp_can(const cp_world_t *w, cp_event_t ev) {
         if (w->screen == CP_SCREEN_SIGNAGE) {
             return true;
         }
-        if (w->screen != CP_SCREEN_HOME || w->setting_edit != CP_EDIT_NONE) {
+        if (w->screen == CP_SCREEN_NOTE || w->setting_edit == CP_EDIT_TEXT) {
             return false;
         }
         cp_world_t next = *w;
@@ -192,7 +192,8 @@ bool cp_can(const cp_world_t *w, cp_event_t ev) {
         return cp_dram_used_kb(&next) <= CP_DRAM_LIMIT_KB;
     }
     case CP_EV_SET_GUARD:
-        return w->screen == CP_SCREEN_HOME;
+        return w->screen == CP_SCREEN_HOME && ev.arg0 >= CP_GUARD_EXT_ONLY &&
+               ev.arg0 <= CP_GUARD_LOCKED;
     case CP_EV_ADD_ENDPOINT:
         return w->screen == CP_SCREEN_HOME && w->endpoints_count < CP_MAX_ENDPOINTS;
     case CP_EV_SELECT_ENDPOINT:
@@ -221,7 +222,7 @@ bool cp_can(const cp_world_t *w, cp_event_t ev) {
         return w->tls_active && w->qjs != CP_QJS_AGENT;
     case CP_EV_QJS_START: {
         cp_qjs_owner_t owner = (cp_qjs_owner_t)ev.arg0;
-        if (w->qjs != CP_QJS_NONE || owner == CP_QJS_NONE) {
+        if (w->qjs != CP_QJS_NONE || owner <= CP_QJS_NONE || owner > CP_QJS_DIAGNOSTIC) {
             return false;
         }
         if (owner == CP_QJS_NOTE && w->screen != CP_SCREEN_NOTE) {
@@ -417,7 +418,8 @@ bool cp_safety_ok(const cp_world_t *w) {
     if (w->probes_active < 0 || w->probes_active > CP_MAX_PROBES) {
         return false;
     }
-    if (w->setting_edit != CP_EDIT_NONE && w->screen != CP_SCREEN_HOME) {
+    if (w->setting_edit != CP_EDIT_NONE && w->screen != CP_SCREEN_HOME &&
+        !(w->setting_edit == CP_EDIT_PICKING && w->screen == CP_SCREEN_SIGNAGE)) {
         return false;
     }
     if (w->return_to_agent && w->screen != CP_SCREEN_NOTE) {

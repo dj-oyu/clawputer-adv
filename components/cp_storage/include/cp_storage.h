@@ -11,6 +11,14 @@ extern "C" {
 
 #define CP_STORAGE_BASE_PATH "/lfs"
 #define CP_STORAGE_NOTES_DIR "/lfs/notes"
+#define CP_STORAGE_SD_PATH "/sd"
+
+esp_err_t cp_storage_mount_sd(void);
+void cp_storage_unmount_sd(void);
+
+/* Native SPI2 lease for the LCD. Hold it until the LCD device has been removed. */
+esp_err_t cp_storage_acquire_lcd_spi(void);
+void cp_storage_release_lcd_spi(void);
 
 /* Mount LittleFS on the "storage" partition (auto-formats on first boot). */
 esp_err_t cp_storage_init(void);
