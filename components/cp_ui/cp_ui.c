@@ -923,7 +923,7 @@ static void book_page_label(char *out, size_t size) {
 
 static void draw_book_reader(const mu_dc_t *dc) {
     mu_area_t sheet = mu_rect(0, 15, CP_UI_WIDTH, 120);
-    mu_fill_opa(dc, &sheet, MU_RGB(0x0E1119), 112);
+    mu_fill_opa(dc, &sheet, MU_RGB(0x0E1119), s_world.ext_lcd ? 112 : 144);
     if (!s_books.reading) {
         draw_str(dc, 8, 23, MU_RGB(0x9FD9E8), "CHOOSE A BOOK FROM THE SHELF", 36);
         return;
@@ -2335,8 +2335,14 @@ void cp_ui_sync_endpoints(const cp_ui_endpoints_t *endpoints) {
 
 void cp_ui_sync_books(const cp_ui_books_t *books) {
     if (s_screen && mu_lock(200)) {
+        bool page_changed =
+            books->reading != s_books.reading || (books->reading && books->page != s_books.page);
         s_books = *books;
-        s_ext_dirty = true;
+        if (page_changed) {
+            cp_ui_ext_refresh();
+        } else {
+            s_ext_dirty = true;
+        }
         mu_obj_invalidate(s_screen);
         mu_unlock();
     }
