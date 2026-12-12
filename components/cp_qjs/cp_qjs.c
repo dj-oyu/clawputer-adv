@@ -1669,8 +1669,15 @@ static bool start_vm(cp_qjs_vm_t *vm, cp_world_t *world, cp_qjs_owner_t owner,
     JS_SetContextOpaque(ctx, ec);
     bool globals_ok = install_sandbox_globals(ctx);
     if (!globals_ok) {
-        snprintf(out->error, sizeof(out->error),
-                 "QuickJS sandbox globals/helpers initialization failed");
+        if (JS_HasException(ctx)) {
+            JSValue exception = JS_GetException(ctx);
+            copy_js_value_str(ctx, exception, out->error, sizeof(out->error));
+            JS_FreeValue(ctx, exception);
+        }
+        if (!out->error[0]) {
+            snprintf(out->error, sizeof(out->error),
+                     "QuickJS sandbox globals/helpers initialization failed");
+        }
         finish_vm(vm, false);
         return false;
     }

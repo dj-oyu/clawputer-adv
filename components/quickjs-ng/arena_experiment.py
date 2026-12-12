@@ -1,7 +1,14 @@
-"""Generate a diagnostic quickjs.c in the build directory, leaving upstream intact."""
+"""Generate the firmware or diagnostic QuickJS source without editing upstream."""
 
 import sys
 from pathlib import Path
+
+
+def firmware(source: str) -> str:
+    default = "#define JS_ARENA_SIZE              4096"
+    if source.count(default) != 1:
+        raise ValueError("Review the firmware arena size against the new QuickJS source")
+    return source.replace(default, "#define JS_ARENA_SIZE              1024")
 
 
 def overlay(source: str) -> str:
@@ -120,4 +127,6 @@ if __name__ == "__main__":
     output = Path(sys.argv[1])
     if output.resolve() == upstream.resolve():
         raise ValueError("Output must be separate from upstream")
-    output.write_text(overlay(upstream.read_text(encoding="utf-8")), encoding="utf-8")
+    source = upstream.read_text(encoding="utf-8")
+    transform = firmware if sys.argv[2:] == ["--firmware"] else overlay
+    output.write_text(transform(source), encoding="utf-8")
