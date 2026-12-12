@@ -2,7 +2,7 @@
 
 標準ビルドは同梱の SKK-JISYO.M を使う。独自辞書は `assets/dict/skk_dict.bin` に置くと優先される。[同梱辞書の出典とライセンス](../../assets/dict/README.md)
 
-UTF-8 の SKK-JISYO を、Cardputer ADV の `skk_dict` パーティション用イメージに変換する。辞書には `;; okuri-ari entries.` と `;; okuri-nasi entries.` の見出しが必要。EUC-JP で配布されている辞書は先に UTF-8 に変換する。
+UTF-8 の SKK-JISYO を、Cardputer ADV のアプリに組み込める辞書イメージに変換する。辞書には `;; okuri-ari entries.` と `;; okuri-nasi entries.` の見出しが必要。EUC-JP で配布されている辞書は先に UTF-8 に変換する。
 
 リポジトリのルートでホスト用 C コンパイラで作成する。
 
@@ -24,4 +24,4 @@ python -c 'from pathlib import Path; Path("build-skk-jisyo.utf8").write_bytes(Pa
 
 生成ファイルの SHA-256 を [同梱イメージの値](../../assets/dict/README.md)と照合できる。コンバーターは新しい出力ファイルを作成する。
 
-`idf.py build` と `tools/emu/run_qemu.ps1 -BuildOnly` は、再構成時に見つかった辞書を通常のフラッシュ内容に含める。
+`idf.py build` と `tools/emu/run_qemu.ps1 -BuildOnly` は、再構成時に見つかった辞書をアプリの読み取り専用領域に組み込む。フォントと辞書を含むアプリ全体が factory パーティションに収まる必要がある。

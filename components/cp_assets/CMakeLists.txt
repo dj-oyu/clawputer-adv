@@ -1,0 +1,11 @@
+set(asset_root "${CMAKE_CURRENT_SOURCE_DIR}/../../assets")
+set(jp_font "${asset_root}/fonts/jp_sans.ttf")
+set(skk_dict "${asset_root}/dict/skk_dict.bin")
+if(NOT EXISTS "${skk_dict}")
+    set(skk_dict "${asset_root}/dict/SKK-JISYO.M.bin")
+endif()
+
+set(assets_source "${CMAKE_CURRENT_BINARY_DIR}/cp_assets.S")
+idf_component_register(SRCS "${assets_source}" INCLUDE_DIRS "include")
+configure_file(cp_assets.S.in "${assets_source}" @ONLY)
+set_source_files_properties("${assets_source}" PROPERTIES OBJECT_DEPENDS "${jp_font};${skk_dict}")

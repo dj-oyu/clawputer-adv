@@ -10,9 +10,6 @@ from fontTools.ttLib import TTFont
 from fontTools.varLib.instancer import instantiateVariableFont
 
 
-JP_FONT_PARTITION_SIZE = 0x140000
-
-
 def dictionary_codepoints(path: Path) -> set[int]:
     codepoints = set()
     for line in path.read_text(encoding="euc_jp").splitlines():
@@ -83,8 +80,6 @@ def main() -> None:
         added = extend_font(base, donor, dictionary_codepoints(args.dictionary))
         buffer = BytesIO()
         base.save(buffer)
-        if buffer.tell() > JP_FONT_PARTITION_SIZE:
-            parser.exit(1, f"Extended font exceeds the {JP_FONT_PARTITION_SIZE:,}-byte jp_font partition\n")
         with args.output.open("xb") as output:
             output.write(buffer.getbuffer())
     print(f"Added {len(added)} glyphs: " + "".join(chr(point) for point in added))

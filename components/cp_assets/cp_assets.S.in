@@ -1,0 +1,20 @@
+    .section .rodata.cp_assets,"a",@progbits
+    .balign 8
+    .global cp_skk_data
+cp_skk_data:
+    .incbin "@skk_dict@"
+cp_skk_end:
+    .balign 4
+    .global cp_skk_size
+cp_skk_size:
+    .long cp_skk_end - cp_skk_data
+
+    .balign 4
+    .global cp_font_data
+cp_font_data:
+    .incbin "@jp_font@"
+cp_font_end:
+    .balign 4
+    .global cp_font_size
+cp_font_size:
+    .long cp_font_end - cp_font_data

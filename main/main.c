@@ -1,3 +1,4 @@
+#include "cp_assets.h"
 #include "cp_audio.h"
 #include "cp_books.h"
 #include "cp_core.h"
@@ -16,7 +17,6 @@
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_partition.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -156,7 +156,6 @@ static cp_audio_t g_audio;
 static cp_audio_codec_t g_codec = CP_CODEC_MP3;
 static ime_t g_ime;
 static skk_dict_t g_skk_dict;
-static esp_partition_mmap_handle_t g_skk_mmap = 0;
 static volatile bool g_fb_stream = false;
 #ifdef CONFIG_CLAWPUTER_QEMU
 static bool g_fb_animate;
@@ -1604,17 +1603,15 @@ void app_main(void) {
     cp_audio_init(&g_audio);
     ime_init(&g_ime);
     memset(&g_skk_dict, 0, sizeof(g_skk_dict));
-    const esp_partition_t *skk_p =
-        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "skk_dict");
-    const void *skk_ptr = NULL;
-    if (skk_p && esp_partition_mmap(skk_p, 0, skk_p->size, ESP_PARTITION_MMAP_DATA, &skk_ptr,
-                                    &g_skk_mmap) == ESP_OK) {
-        skk_blob_t blob = {(const uint8_t *)skk_ptr, skk_p->size};
-        if (skk_dict_open(&g_skk_dict, blob, SKK_OPEN_VERIFY) != SKK_OK) {
-            memset(&g_skk_dict, 0, sizeof(g_skk_dict));
-        }
+    int dictionary_result =
+        skk_dict_open(&g_skk_dict, (skk_blob_t){cp_skk_data, cp_skk_size}, SKK_OPEN_VERIFY);
+    if (dictionary_result == SKK_OK) {
+        ESP_LOGI("clawputer", "Embedded SKK dictionary ready (%u bytes)", (unsigned)cp_skk_size);
+    } else {
+        memset(&g_skk_dict, 0, sizeof(g_skk_dict));
+        ESP_LOGW("clawputer", "Embedded SKK dictionary unavailable (%d); kana only",
+                 dictionary_result);
     }
-    /* Always attach g_skk_dict so romaji->kana works even before skk_dict.bin is flashed */
     ime_attach(&g_ime, &g_skk_dict);
 
     if (cp_storage_init() == ESP_OK) {

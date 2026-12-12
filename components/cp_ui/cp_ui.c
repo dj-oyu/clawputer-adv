@@ -1,10 +1,10 @@
 #include "cp_ui.h"
 
+#include "cp_assets.h"
 #include "cp_ui_avatar.h"
 #include "cp_ui_scene.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_partition.h"
 #include "mu.h"
 #include "sdkconfig.h"
 #include "skk_core.h"
@@ -28,7 +28,6 @@ static mu_obj_t *s_screen = NULL;
 static bool s_has_ttf = false;
 static mu_font_t s_font_sm = 0;
 static mu_font_t s_font_md = 0;
-static esp_partition_mmap_handle_t s_font_mmap = 0;
 static int s_clock_minute = -1;
 static cp_ui_scene_frame_t s_scene;
 static cp_ui_scene_frame_t s_ext_scene;
@@ -1937,21 +1936,12 @@ esp_err_t cp_ui_init(esp_lcd_panel_handle_t panel, esp_lcd_panel_io_handle_t io,
     }
 
     if (mu_lock(1000)) {
-        const esp_partition_t *fp =
-            esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "jp_font");
-        const void *ttf_ptr = NULL;
-        if (fp && esp_partition_mmap(fp, 0, fp->size, ESP_PARTITION_MMAP_DATA, &ttf_ptr,
-                                     &s_font_mmap) == ESP_OK) {
-            if (mu_font_add((const uint8_t *)ttf_ptr, fp->size, 11, &s_font_sm) == ESP_OK &&
-                mu_font_add((const uint8_t *)ttf_ptr, fp->size, 13, &s_font_md) == ESP_OK) {
-                s_has_ttf = true;
-                ESP_LOGI(TAG, "Mapped jp_font (%u bytes) via mu_ttf (11px/13px)",
-                         (unsigned)fp->size);
-            } else {
-                ESP_LOGW(TAG, "jp_font partition present but not a valid TrueType font");
-            }
+        if (mu_font_add(cp_font_data, cp_font_size, 11, &s_font_sm) == ESP_OK &&
+            mu_font_add(cp_font_data, cp_font_size, 13, &s_font_md) == ESP_OK) {
+            s_has_ttf = true;
+            ESP_LOGI(TAG, "Embedded Japanese font ready (%u bytes)", (unsigned)cp_font_size);
         } else {
-            ESP_LOGW(TAG, "jp_font partition unavailable; using built-in 5x7 fallback");
+            ESP_LOGW(TAG, "Embedded Japanese font unavailable; using built-in 5x7 fallback");
         }
         s_screen = mu_screen_create();
         s_screen->flags |= MU_OPAQUE;
