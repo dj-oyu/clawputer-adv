@@ -73,6 +73,7 @@ typedef struct {
 typedef struct {
     size_t live_bytes;
     size_t peak_bytes;
+    size_t limit_bytes;
 #ifdef CP_QJS_PRIVATE_POOL
     cp_pool_t pool;
 #endif
@@ -142,7 +143,15 @@ static void *backing_allocate(cp_qjs_backing_t *backing, size_t size, bool arena
     (void)arena;
 #endif
     {
+        if (backing->limit_bytes && size > backing->limit_bytes - backing->live_bytes) {
+            return NULL;
+        }
         ptr = zero ? calloc(1, size) : malloc(size);
+        if (backing->limit_bytes &&
+            backing_allocated_size(ptr) > backing->limit_bytes - backing->live_bytes) {
+            free(ptr);
+            return NULL;
+        }
     }
     backing_add(backing, backing_size(backing, ptr));
     CP_QJS_BACKING_TRACE(zero ? 'C' : 'M', size, backing->live_bytes, backing->peak_bytes, !ptr);
@@ -202,6 +211,18 @@ static void *backing_realloc(void *opaque, void *ptr, size_t size) {
         return updated;
     }
 #endif
+    if (backing->limit_bytes) {
+        if (ptr && size <= old_size) {
+            return ptr;
+        }
+        /* Count the old and new blocks until a successful move releases the old one. */
+        void *updated = backing_malloc(backing, size);
+        if (updated && ptr) {
+            memcpy(updated, ptr, old_size);
+            backing_free(backing, ptr);
+        }
+        return updated;
+    }
     void *updated = realloc(ptr, size);
     if (updated) {
         backing->live_bytes -= old_size;
@@ -1595,6 +1616,13 @@ static bool start_vm(cp_qjs_vm_t *vm, cp_world_t *world, cp_qjs_owner_t owner,
     cp_qjs_default_hw_opts(&ec->opts);
     if (ec->opts.mem_limit_bytes == 0u) {
         ec->opts.mem_limit_bytes = CP_QJS_DEFAULT_MEM_LIMIT_BYTES;
+#if defined(ESP_PLATFORM) && !defined(CP_QJS_ARENA_EXPERIMENT)
+        if (owner == CP_QJS_NOTE) {
+            /* Keep room for note source and a 24,000-byte typed array in the same VM. */
+            ec->opts.mem_limit_bytes = 88u * 1024u;
+            vm->backing.limit_bytes = 128u * 1024u;
+        }
+#endif
     }
     if (ec->opts.stack_limit_bytes == 0u) {
         ec->opts.stack_limit_bytes = CP_QJS_DEFAULT_STACK_LIMIT_BYTES;
