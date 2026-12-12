@@ -785,12 +785,16 @@ static void draw_menu(const mu_dc_t *dc, const cp_ui_menu_t *menu, bool endpoint
 }
 
 static void draw_book_shelf(const mu_dc_t *dc) {
+    bool hud = music_hud_visible();
+    int top = hud ? 47 : 17;
+    unsigned first = hud ? s_books.selected_row : 0;
+    unsigned end = hud && first < s_books.rows ? first + 1 : s_books.rows;
     mu_area_t shade = mu_rect(0, 15, 230, 120);
     mu_fill_opa(dc, &shade, MU_RGB(0x080C18), 170);
-    draw_text_utf8(dc, 8, 17, false, MU_RGB(0x5CE1E6), s_books.title, 32);
-    mu_hline(dc, 8, 222, 31, MU_RGB(0x375171));
-    for (unsigned i = 0; i < s_books.rows; i++) {
-        int y = 37 + (int)i * 19;
+    draw_text_utf8(dc, 8, top, false, MU_RGB(0x5CE1E6), s_books.title, 32);
+    mu_hline(dc, 8, 222, top + 14, MU_RGB(0x375171));
+    for (unsigned i = first; i < end; i++) {
+        int y = top + 20 + (int)(i - first) * 19;
         bool chosen = i == s_books.selected_row;
         if (chosen) {
             mu_area_t row = mu_rect(8, y - 1, 214, 17);
@@ -801,7 +805,17 @@ static void draw_book_shelf(const mu_dc_t *dc) {
                        s_books.lines[i], 30);
     }
     const char *footer = s_books.status;
-    if (s_books.music && strcmp(footer, "PLAYING") == 0 && s_world.music != CP_MUSIC_PLAYING) {
+    if (hud) {
+        if (!s_books.rows) {
+            draw_key_hint(dc, 8, top + 22, MU_RGB(0x9FB2D6), s_books.status);
+        }
+        footer = !s_music.selected                   ? "ESC:CLOSE HUD"
+                 : s_world.music == CP_MUSIC_PLAYING ? "ENTER:PAUSE  ESC:CLOSE HUD"
+                 : s_world.music == CP_MUSIC_YIELDED ? "ENTER:STOP  ESC:CLOSE HUD"
+                 : s_music.position_ms               ? "ENTER:RESUME  ESC:CLOSE HUD"
+                                                     : "ENTER:PLAY  ESC:CLOSE HUD";
+    } else if (s_books.music && strcmp(footer, "PLAYING") == 0 &&
+               s_world.music != CP_MUSIC_PLAYING) {
         footer = s_music.status ? s_music.status : "PAUSED";
     }
     draw_key_hint(dc, 8, 122, MU_RGB(0x9FB2D6), footer);
@@ -1189,6 +1203,11 @@ static void draw_cardputer_avatar(const mu_dc_t *dc, bool bubble_only) {
     }
     if (bubble_only) {
         if (s_world.screen == CP_SCREEN_NOTE && s_notice.note_save_status) {
+            return;
+        }
+        if (s_world.screen == CP_SCREEN_HOME && s_books.shelf && s_books.music &&
+            music_hud_visible() && s_music.selected && s_notice.level == CP_NOTIFY_INFO &&
+            strcmp(s_notice.text, s_music.title) == 0) {
             return;
         }
         draw_notice(dc, x, y - (s_stage ? 38 : 20), s_world.music_hud ? 50 : 16, false);
