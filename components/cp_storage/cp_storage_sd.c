@@ -5,6 +5,7 @@
 #include "driver/gpio.h"
 #include "driver/sdspi_host.h"
 #include "driver/spi_common.h"
+#include "esp_idf_version.h"
 #include "esp_vfs_fat.h"
 #include "sdmmc_cmd.h"
 
@@ -83,12 +84,15 @@ esp_err_t cp_storage_acquire_lcd_spi(void) {
     }
     if (err == ESP_OK) {
         err = sdmmc_card_init(&host, &probe);
-        if (err == ESP_OK) {
-            sdmmc_card_deinit(&probe);
-        } else if (err == ESP_ERR_TIMEOUT) {
+        if (err == ESP_ERR_TIMEOUT) {
             // The slot has no card-detect switch. An empty slot gives no CMD0 reply.
             err = ESP_OK;
         }
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 1)
+        else if (err == ESP_OK) {
+            sdmmc_card_deinit(&probe);
+        }
+#endif
         esp_err_t remove_err = sdspi_host_remove_device(host.slot);
         if (err == ESP_OK) {
             err = remove_err;
