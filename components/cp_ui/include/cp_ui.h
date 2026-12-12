@@ -29,6 +29,7 @@ enum {
 };
 
 enum { CP_HW_ADC_HISTORY = 24, CP_HW_ADC_WINDOW_MS = 120000 };
+enum { CP_HW_ADC_WAITING, CP_HW_ADC_CURRENT, CP_HW_ADC_ERROR };
 
 typedef struct {
     bool active;
@@ -50,6 +51,7 @@ typedef struct {
     cp_ui_adc_sample_t adc_history[CP_HW_ADC_HISTORY];
     uint8_t adc_next;
     uint8_t adc_count;
+    uint8_t adc_status;
 } cp_ui_hardware_t;
 
 enum { CP_UI_MENU_ROWS = 4 };
@@ -78,9 +80,16 @@ typedef struct {
     bool secured;
 } cp_ui_wifi_ap_t;
 
+typedef enum {
+    CP_UI_WIFI_RADIO_NO_PREVIEW,
+    CP_UI_WIFI_RADIO_PREVIEW_ON,
+    CP_UI_WIFI_RADIO_PREVIEW_OFF,
+} cp_ui_wifi_radio_preview_t;
+
 typedef struct {
     cp_ui_menu_t menu;
     char link[52];
+    cp_ui_wifi_radio_preview_t radio_preview;
     bool show_scan;
     uint8_t count;
     uint8_t selected;
@@ -155,10 +164,12 @@ typedef struct {
     cp_notify_level_t level;
     int offset_y;
     char text[CP_UI_NOTICE_MAX_BYTES + 1];
+    bool note_save_status;
 } cp_ui_notice_t;
 
 /* Producers run on the application task. The mailbox does not wait for a display transfer. */
 void cp_ui_notify(cp_notify_level_t level, const char *text);
+void cp_ui_notify_note_save(bool ok);
 void cp_ui_clear_notice(void);
 void cp_ui_poll_notice(uint64_t now_ms, bool animate);
 const cp_ui_notice_t *cp_ui_notice(void);

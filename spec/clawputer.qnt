@@ -17,7 +17,7 @@ module clawputer {
   type PinKind = PinExt | PinInternal
   type PinOp = OpRead | OpWrite
   type SettingEdit = EdNone | EdPicking | EdText
-  type QjsOwner = QNone | QAgent | QNote | QProbe
+  type QjsOwner = QNone | QAgent | QNote | QProbe | QDiagnostic
   type MusicState = MStopped | MPlaying | MYielded
   type NotifyLevel = NNone | NInfo | NOk | NWarn | NErr
 
@@ -82,7 +82,7 @@ module clawputer {
       + (if (w.extLcd) 12 else 0)
       + bgDramKb(w)
       + (if (avatarPoseOf(w) == Av3D) 68 else 6)
-      + (if (w.music == MPlaying) 38 else 4)
+      + (if (w.music == MPlaying) 46 else 4)
       + (if (w.screen == SEpub) 44 else 0)
       + (if (w.tlsActive) 54 else 0)
       + (if (w.qjs != QNone) 62 else 0)
@@ -169,7 +169,7 @@ module clawputer {
     { ...w, screen: SHw }
 
   pure def canToggleSignage(w: World): bool =
-    (w.screen == SHome and w.settingEdit == EdNone and
+    (w.screen != SNote and w.settingEdit != EdText and
       dramUsedKb(applyYield({ ...w, screen: SSignage })) <= DRAM_LIMIT_KB)
     or w.screen == SSignage
 
@@ -381,7 +381,7 @@ module clawputer {
     { nondet add = oneOf(Set(true, false)); all { canToggleProbe(w, add), w' = fToggleProbe(w, add) } },
     { all { canZclawStartTls(w), w' = fZclawStartTls(w) } },
     { all { canZclawFinishTls(w), w' = fZclawFinishTls(w) } },
-    { nondet o = oneOf(Set(QAgent, QNote, QProbe)); all { canQjsStart(w, o), w' = fQjsStart(w, o) } },
+    { nondet o = oneOf(Set(QAgent, QNote, QProbe, QDiagnostic)); all { canQjsStart(w, o), w' = fQjsStart(w, o) } },
     { nondet err = oneOf(Set(true, false)); all { canQjsFinish(w, err), w' = fQjsFinish(w, err) } },
     { nondet p = oneOf(Set(PinExt, PinInternal)); nondet op = oneOf(Set(OpRead, OpWrite)); all { canAttemptPin(w), w' = fAttemptPin(w, p, op) } },
   }
@@ -396,7 +396,9 @@ module clawputer {
     and w.activeEndpoint >= 0 and w.activeEndpoint < w.endpointsCount
   val invNoteCursorValid = w.noteCells >= 1 and w.noteCursor >= 0 and w.noteCursor < w.noteCells
   val invProbesValid = w.probesActive >= 0 and w.probesActive <= MAX_PROBES
-  val invSettingEditOnlyOnHome = (w.settingEdit != EdNone) implies (w.screen == SHome)
+  val invSettingEditScreen =
+    (w.settingEdit != EdNone) implies
+      (w.screen == SHome or (w.settingEdit == EdPicking and w.screen == SSignage))
   val invReturnToAgentOnlyOnNote = w.returnToAgent implies (w.screen == SNote)
   val invYieldedOnlyWhenBusy = (w.music == MYielded) implies (w.tlsActive or w.qjs != QNone)
   val invInternalPinNeverAllowed =
@@ -413,7 +415,7 @@ module clawputer {
     invEndpointsValid,
     invNoteCursorValid,
     invProbesValid,
-    invSettingEditOnlyOnHome,
+    invSettingEditScreen,
     invReturnToAgentOnlyOnNote,
     invYieldedOnlyWhenBusy,
     invInternalPinNeverAllowed,

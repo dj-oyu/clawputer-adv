@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>ちいさな相棒のかたち ｜ Cardputer ADV</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#20263e;--quiet:#536077;--paper:#f6f5ef;--line:#d9dbd5;--night:#10172b;--mint:#7fe5ce}
+body{background:var(--paper);color:var(--ink);font:15px/1.8 system-ui,"Yu Gothic",sans-serif;margin:0}
+main{max-width:1210px;margin:auto;padding:30px clamp(16px,4vw,60px) 64px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(30px,4.3vw,52px);letter-spacing:-.045em;line-height:1.27}h2{font-size:clamp(21px,2.3vw,28px);line-height:1.5}
+small,.small{font-size:12px;color:var(--quiet)}
+header,.spread,.option,.name,.sizes,.mesh,.reduction{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{border-bottom:1px solid var(--line);padding-bottom:13px;margin-bottom:28px}
+.mono,.idx,header,b.tag{font:700 12px/1.45 ui-monospace,Consolas,monospace;letter-spacing:.085em}
+header:before{content:"";height:12px;width:12px;background:var(--ink);box-shadow:6px -5px 0 -2px #45b3ac;transform:rotate(45deg);margin:0 6px 0 2px}
+header span:first-child{margin-right:auto}.intro{margin:10px 0 23px;max-width:750px;color:var(--quiet)}
+.controls{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;margin:0 0 16px}
+.option{gap:5px;flex-wrap:wrap}.option>span{font-size:12px;font-weight:700;margin-right:4px}
+button{border:1px solid #c8cdd1;cursor:pointer;background:transparent;color:var(--ink);font:600 13px/1.45 system-ui,sans-serif;min-height:34px;padding:6px 11px;border-radius:7px}
+button[aria-pressed=true]{background:var(--ink);color:white;border-color:var(--ink)}button:hover{border-color:#0a927a}button:focus-visible{outline:3px solid #358cde;outline-offset:2px}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+article,.panel{background:#fff;border:1px solid var(--line);border-radius:17px;overflow:hidden}
+article.pick{border-color:#277867;box-shadow:0 0 0 1px #277867}
+.name{padding:13px 17px}.name h3{font-size:21px;letter-spacing:.02em;margin-right:auto}
+.idx{font-size:13px;color:var(--quiet)}.tag{background:#d9f6ef;color:#216759;padding:4px 8px;border-radius:4px}
+.stage{position:relative;text-align:center;background:var(--night);color:#edf3ff;height:252px;display:flex;align-items:center;justify-content:center;flex-direction:column}
+.stage:before{content:"";position:absolute;inset:0;background:radial-gradient(circle,#35405f 1px,transparent 1px) 0 0 / 16px 16px;opacity:.4}
+canvas{vertical-align:middle;image-rendering:pixelated}
+.bubble{background:#f7f8fb;border-radius:10px;color:#191e37;position:relative;font-size:13px;font-weight:700;padding:5px 12px;line-height:24px;display:flex;align-items:center;gap:8px;white-space:nowrap}
+.bubble:after{content:"";position:absolute;bottom:-5px;right:25%;width:12px;height:12px;background:inherit;transform:rotate(45deg)}
+.bubble i{font-style:normal;font-size:17px;line-height:1}
+.zoom{height:180px;display:grid;place-items:center;position:relative;margin-top:7px}.size{position:absolute;bottom:9px;left:13px;color:#bdc9df;font-size:11px}
+.sizes{text-align:center;padding:8px 6px 11px;background:var(--night);color:#b8c7de;border-top:1px solid #2b3551;gap:0}
+.sizes>div{flex:1}.sizes .slot{height:53px;display:grid;place-items:center}.sizes small{color:inherit;font:11px/1.2 ui-monospace,monospace}
+.note{padding:17px;font-size:14px}.note b{display:block;font-size:16px;margin-bottom:6px}.note p{color:var(--quiet)}.note .cue{border-top:1px solid #e4e6e8;padding-top:10px;margin-top:12px;color:var(--ink);font-size:13px}
+.callout{background:#dff3ec;border-radius:13px;padding:18px 23px;display:flex;gap:18px;margin-top:18px;font-size:14px}.callout b{white-space:nowrap;color:#185e54}
+section{margin-top:44px}.lead{margin:6px 0 16px;color:var(--quiet);font-size:14px}
+.matrix{display:grid;grid-template-columns:minmax(52px,1.3fr) repeat(4,minmax(0,2fr));align-items:stretch;text-align:center;background:var(--night);color:#fff;border-radius:15px;overflow:hidden}
+.matrix>div{border-bottom:1px solid #303850;display:flex;align-items:center;justify-content:center;gap:14px;padding:14px 0}
+.matrix .col{font-weight:600;font-size:13px;color:#c3d2eb;background:#1a2340}.matrix .row{font-size:14px;font-weight:bold}
+.matrix canvas{width:80px;max-width:85%;height:auto}.matrix .raw{width:16px}
+#summary{margin:11px 0 0;font-size:13px;color:#44566b}
+.mesh{padding:18px 7px 12px;justify-content:space-around;flex-wrap:wrap;gap:6px;text-align:center;background:#e9eced}
+.mesh canvas{display:block;max-width:100%;height:auto;image-rendering:auto}
+.mesh>div{flex:1;min-width:0}.mesh small{font-size:12px}.mesh strong{font-size:15px}
+.rules{padding:20px 22px;display:grid;grid-template-columns:1fr 1fr;gap:16px 30px;font-size:14px}.rules b{display:block;margin-bottom:3px}.rules p{color:var(--quiet)}
+footer{padding-top:15px;margin-top:29px;border-top:1px solid var(--line);font-size:12px;color:var(--quiet)}
+@media(max-width:900px){.grid{gap:11px}.sizes small{font-size:10px}.matrix .raw{display:none}.note{padding:12px}.name{padding:10px}.name h3{font-size:18px}.stage{height:242px}.mesh small{display:block}}
+@media(max-width:720px){.grid,.rules{grid-template-columns:1fr}.grid{gap:18px}header{font-size:10px}header span:last-child{font-size:9px}.callout,.spread{align-items:flex-start;flex-direction:column;gap:6px}.matrix>div{padding:11px 0}.matrix .row,.matrix .col{font-size:12px}.matrix canvas{max-width:92%}.name h3{font-size:21px}.mesh canvas{margin:auto}.stage{height:242px}.option{gap:4px}button{padding:6px 10px}section{margin-top:34px}}
+</style>
+<main>
+<header><span>CLAWPUTER &nbsp; / &nbsp; CARDPUTER ADV</span><span>COMPANION STUDY</span></header>
+<h1>耳と目で、気持ちを伝える。</h1>
+<p class="intro">白い外装と黒いバイザー、小さな胸灯はそのままに。キーを押したときにどこが先に動くか、通知のあとにどう待つかで、相棒の性格を描き分けました。</p>
+<div class="controls" id="controls" aria-label="3案共通の表示設定"></div>
+<div id="cards" class="grid"></div>
+<div class="callout"><b>推奨　A・ミミ</b><span>短い片耳のおかげで、顔の上半分だけでも誰だかわかります。聞くときは耳が先、知らせるときは両目が先。右耳を短く保ったまま視線だけを左右に動かせば、操作の方向とキャラクターの目印が混ざりません。</span></div>
+<section>
+<div class="spread"><h2>動きを止めて、色を抜く</h2><div id="crop"></div></div>
+<p class="lead">同じポーズを背景込みの2色に固定。拡大像の左に原寸を並べました。狭い画面では拡大像のみ表示します。吹き出しも胸灯の色もヒントに使えません。</p>
+<div class="matrix" id="matrix"></div><p id="summary" aria-live="polite"></p>
+<p class="lead">16×16 は専用のドット絵。A は耳の高低差、B は耳の間の谷、C は横の張り出しを残しました。C の横幅は顔の余白を削るため、選択時の目線が窮屈です。Quiet では口元に頼らず、常態は縦目、選択は右向き、通知は山形、警告は「！」を残します。</p>
+</section>
+<section>
+<h2>面を減らしたときの横顔</h2>
+<p class="lead">同じ斜め上からの投影で、耳と胴を平面に置き換え、頭の面取りを省きました。各値はこの試作で作った三角形の総数。背面も含み、描画前の面数を数えています。</p>
+<div id="models" class="grid"></div>
+</section>
+<section>
+<h2>実装に残すルール</h2>
+<p class="lead">実装する場合の基準を、表示した試作の結果、現行コードの値、設計上の見積もりに分けています。</p>
+<div class="panel rules">
+<div><b>2D の輪郭　／　提案</b><p>36×51 の中に、頭 36×26、バイザー 26×17、胸 22×16。A の耳は左 8・右 4 px、16×16 では左 3・右 1 px。文字を隠さないよう、Quiet では上端から 26 行だけ使います。右耳は左右反転しません。</p></div>
+<div><b>更新　／　提案</b><p>入力時は即座に状態を切り替え、耳・目・胸の差分だけを次の拍で追従。2 fps では予備動作を飛ばし最初から状態を表示。警告は点滅させず、解除まで「！」を維持します。Quiet は入力か通知が変わった時だけ再描画します。</p></div>
+<div><b>色と保存量　／　計算値</b><p>4色なら背景・外装・固有色・通知色の 2 bit/px。36×51 の1枚は行を詰めて 459 B、16×16 は 64 B。単色の16×16 は 32 B、4状態で 128 B。パレット、座標、転送バッファを除いた値です。</p></div>
+<div><b>3D の作業領域　／　現行と推定</b><p>現行の QEMU 検証基準は 4,492 B（160面と行バッファなど）。同じ構造で面の上限を 40 にできれば、1面 20 B として約 2,092 B。簡略形に限る試算で、台座や音楽用ヘッドホンを戻す場合は別途確認が必要です。</p></div>
+<div><b>既存の振る舞い　／　コード参照</b><p>Home の視線は左右 2 px・上下 1 px。通常の上下動は 2.51 秒周期で、内蔵画面の判定間隔は 70 ms。現在の通知色に目の形と吹き出し記号を重ねます。試作では仕草を4秒ごとに再演します。</p></div>
+<div><b>比較の限界　／　未計測</b><p>12・4・2 fps はブラウザの目標更新頻度。表示倍率は CSS ピクセル基準です。実機 LCD の残像、消費電力、描画時間、人が正しく読み取れる割合は測っていません。静止と単色でも形が残るかをここで比較できます。</p></div>
+</div>
+</section>
+<footer>参照　cp_ui.c / draw_avatar_scaled・draw_cardputer_avatar　　cp_ui_avatar.c / cp_avatar_build　　clawputer_mock.html / drawAvatar2D<br>このページだけで動作します。既存の画面・ファームウェアへの組み込みは行っていません。</footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), states=['常態','選択','通知','警告'];
+const ideas=[
+ {name:'ミミ',color:'#62e5e1',title:'片耳で話を聞く、慎重派。',desc:'左の三角耳と、右の短い折れ耳。四角い目と短い口。胸灯と吹き出しの小さな折り目も左右非対称です。',cue:'耳を傾けてから目を動かす。知らせたら一度うなずき、返事を待つ。',speech:['待ってるよ','これかな？','届いたよ','一度、確認して'],sign:['◢','›','⌃','!'],loss:'短い耳を平面にしても左右差が残ります。胸灯は面の上に重ね、耳の高低差を最優先に。'},
+ {name:'ポポ',color:'#ff9f89',title:'両耳で弾む、せっかち屋。',desc:'中央から開く山形の双耳、丸い目、ひし形の胸灯。吹き出しにも一粒のひし形を添えます。',cue:'先に目が笑い、胸が一拍遅れて弾む。警告では両耳を立てて止まる。',speech:['準備できた！','こっち！','来たよ！','ちょっと待って！'],sign:['◆','»','✦','!'],loss:'丸みが取れると目の印象が A に近づきます。中央の谷を最低 2 px 空けて耳を分離します。'},
+ {name:'ナギ',color:'#c2acff',title:'横で見守る、無口な案内役。',desc:'横に出たフィンと低い角形の頭。細長い目、横線の胸灯、吹き出しの二本線をそろえます。',cue:'視線を先に送り、片側のフィンで行き先を示す。通知は一度だけ横に揺れる。',speech:['…','こちら','受信したよ','要確認'],sign:['═','→','≡','!'],loss:'横のフィンが面になると、真横からは薄く見えます。角度を大きく振る場面では厚みを残します。'}
+];
+const prefs={state:2,dim:0,pal:0,fps:matchMedia('(prefers-reduced-motion: reduce)').matches?3:1,crop:0};
+let start=performance.now(),last=-1;
+function buttons(el,key,title,labels){
+ const group=document.createElement('div');group.className='option';group.setAttribute('role','group');group.setAttribute('aria-label',title);
+ group.innerHTML='<span>'+title+'</span>';labels.forEach((text,i)=>{const btn=document.createElement('button');btn.textContent=text;btn.setAttribute('aria-pressed',prefs[key]===i);
+ btn.onclick=()=>{prefs[key]=i;group.querySelectorAll('button').forEach((b,j)=>b.setAttribute('aria-pressed',i===j));if(key==='crop'){matrix();return}start=performance.now();last=-1;draw(0)};group.append(btn)});el.append(group)
+}
+buttons($('controls'),'state','場面',states);buttons($('controls'),'dim','表示',['Home','Quiet','16×16']);buttons($('controls'),'pal','色',['4色','単色']);buttons($('controls'),'fps','動き',['12 fps','4 fps','2 fps','静止']);buttons($('crop'),'crop','固定比較',['16×16','Quiet','輪郭のみ']);
+const card=ideas.map((it,k)=>{
+ const box=document.createElement('article');if(!k)box.className='pick';
+ box.innerHTML='<div class="name"><span class="idx">'+ 'ABC'[k]+'</span><h3>'+it.name+'</h3>'+(k?'':'<b class="tag">推奨</b>')+'</div><div class="stage"><div class="bubble"><i></i><span></span></div><div class="zoom"><canvas></canvas></div><span class="size"></span></div><div class="sizes">'+['36×51','Quiet','24×24','16×16'].map(s=>'<div><div class="slot"><canvas></canvas></div><small>'+s+'</small></div>').join('')+'</div><div class="note"><b>'+it.title+'</b><p>'+it.desc+'</p><div class="cue">'+it.cue+'</div></div>';
+ $('cards').append(box);return box
+});
+const dims=[[36,51],[36,26],[16,16],[24,24]];
+function sprite(k,s,mode,frame){
+ const [w,h]=dims[mode],tiny=mode===2,quiet=mode===1;
+ const buf=new Uint8Array(w*h);
+ function rect(x,y,dx,dy,c){for(let j=Math.max(0,y);j<Math.min(h,y+dy);j++)for(let i=Math.max(0,x);i<Math.min(w,x+dx);i++)buf[j*w+i]=c}
+ function cut(x,y,a,b,r,c){for(let i=0;i<b;i++){const d=Math.max(0,r-Math.min(i,b-i-1));rect(x+d,y+i,a-d*2,1,c)}}
+ function tri(x,y,n,r,c,lean=0){for(let i=0;i<n;i++){const t=i/Math.max(1,n-1),rr=Math.round(t*r);rect(x-rr+Math.round((1-t)*lean),y+i,rr*2+1,1,c)}}
+ function line(x,y,u,v,c){const n=Math.max(Math.abs(x-u),Math.abs(y-v),1);for(let f=0;f<=n;f++)rect(Math.round(x+(u-x)*f/n),Math.round(y+(v-y)*f/n),1,1,c)}
+ if(mode===3){const hi=sprite(k,s,0,frame);for(let j=0;j<24;j++)for(let i=0;i<24;i++)buf[j*24+i]=hi[Math.floor((j+.5)*51/24)*36+Math.floor((i+.5)*36/24)];return buf}
+ const moving=!quiet&&frame>=0&&s!==3;
+ const wave=(delay,duration)=>moving&&frame>=delay&&frame<delay+duration?Math.sin(Math.PI*(frame-delay)/duration):0;
+ const blink=s===0&&moving&&frame>=3&&frame<3.23;
+ const earTilt=Math.round(wave(0,1)*3),headDip=Math.round(wave(.24,.6)*2);
+ const follow=s===1&&moving&&frame<.24&&prefs.fps<2;
+ const shift=s===1?1:0, bodyMove=k===1&&s===2?Math.round(wave(.2,.65)*3):0,side=k===2&&s===2?Math.round(wave(0,1)*2):0;
+ if(tiny){
+  cut(4,12,8,4,1,1);rect(6,13,4,1,2);
+  if(k===0){tri(3,0,4,2,2,shift);rect(11,2,3,2,2)}
+  if(k===1){tri(5,0,4,2,2,-2);tri(10,0,4,2,2,2)}
+  if(k===2){rect(0,4,16,4,2);rect(1,3,2,1,2);rect(13,3-shift,2,2,2)}
+  cut(k===2?2:0,3,k===2?12:16,9,k===1?2:1,1);cut(k===2?3:2,4,k===2?10:12,7,1,0);
+  for(let x of [5,10]){
+   if(s===0){rect(x-1,blink?7:6,2,blink?1:k===2?1:2,2)}
+   if(s===1){rect(x,6,1,3,2);rect(x+1,7,1,1,2)}
+   if(s===2){rect(x,6,1,1,3);rect(x-1,7,1,1,3);rect(x+1,7,1,1,3)}
+   if(s===3){rect(x,5,1,3,3);rect(x,9,1,1,3)}
+  }
+  if(s!==3)rect(7,9,2,1,s===2?3:2);return buf
+ }
+ cut(7,35-bodyMove,22,16,4,1);
+ if(k===0){rect(14,40,8,5,2);rect(20,40,2,2,0)}
+ if(k===1){tri(18,38,5,4,2);for(let i=0;i<4;i++)rect(15+i,43+i,7-i*2,1,2)}
+ if(k===2){rect(12,40,12,2,2);rect(12,44,12,1,2)}
+ const y=quiet?0:(s===0&&moving?Math.round(1-Math.cos(frame*Math.PI/2)):s===2&&k===0?headDip:0);
+ if(k===0){tri(7,y,10,4,2,shift*2+earTilt);tri(28,4+y,6,4,2,3);rect(29,5+y,3,3,2)}
+ if(k===1){tri(12,y,10,6,2,s===3?-1:-5);tri(23,y,10,6,2,s===3?1:5)}
+ if(k===2){for(let j=0;j<8;j++){rect(0,6+y+j,j+1,1,2);rect(35-j,6+y+j-shift*(follow?0:3),j+1,1,2)}rect(0,14+y,36,4,2)}
+ const pad=k===2?4:0;
+ cut(pad+side,8+y,36-pad*2,26,k===1?8:k===2?3:5,1);
+ cut(5+(k===2?2:0)+side,12+y,k===2?22:26,17,3,0);
+ const ey=17+y,accent=s>1?3:2;
+ for(const center of [12,23]){
+  const x=center+side+shift*(follow&&k===0?0:2);
+  if(s===0)cut(x-2,ey+(blink?2:0),5,blink?1:k===2?4:6,blink?0:k===1?1:0,accent);
+  if(s===1){for(let i=0;i<3;i++){line(x-2,ey+i-1,x+1,ey+i+2,accent);line(x+1,ey+i+2,x-2,ey+i+5,accent)}}
+  if(s===2){for(let i=0;i<2;i++){line(x-3,ey+3+i,x,ey+i,accent);line(x,ey+i,x+3,ey+3+i,accent)}}
+  if(s===3){rect(x-1,ey-2,3,6,3);rect(x-1,ey+5,3,2,3)}
+ }
+ if(s===2){line(15+side,24+y,17+side,26+y,accent);line(17+side,26+y,20+side,24+y,accent)}
+ else if(s===3)rect(16+side,25+y,4,2,3);
+ else rect(15+side+shift,25+y,6,1,accent);
+ return buf
+}
+function paint(canvas,k,s,mode,frame,mono,zoom=1,silhouette=false){
+ const [w,h]=dims[mode],buf=sprite(k,s,mode,frame),ctx=canvas.getContext('2d');
+ canvas.width=w;canvas.height=h;canvas.style.width=w*zoom+'px';canvas.style.height=h*zoom+'px';
+ const colors=['#10172b','#f4f7ff',ideas[k].color,s===3?'#ffce64':'#adf5b9'];
+ if(silhouette)for(let j=0;j<h;j++){const row=buf.subarray(j*w,(j+1)*w);let a=row.indexOf(1),b=row.lastIndexOf(1);if(a>=0&&b>a)row.fill(1,a,b+1)}
+ for(let j=0;j<h;j++)for(let i=0;i<w;i++){const v=buf[j*w+i];ctx.fillStyle=colors[mono&&v?1:v];ctx.fillRect(i,j,1,1)}
+ canvas.setAttribute('aria-label',ideas[k].name+'・'+states[s]+'・'+w+'×'+h);return Array.from(buf,x=>x?'1':'0').join('')
+}
+function draw(tick){
+ let {state:s,dim:m,pal,fps}=prefs,rate=[12,4,2,0][fps],f=rate?(tick/rate)%4:-1;
+ if(m===1)f=-1;
+ card.forEach((box,k)=>{
+  const item=ideas[k],cc=box.querySelectorAll('canvas'),z=[3,4,9][m];
+  paint(cc[0],k,s,m,f,pal,z);[0,1,3,2].forEach((mode,j)=>paint(cc[j+1],k,s,mode,f,pal));
+  box.querySelector('.size').textContent='×'+z;const b=box.querySelector('.bubble');
+  b.lastChild.textContent=item.speech[s];b.firstChild.textContent=item.sign[s];
+  b.firstChild.style.color=pal?'#20263e':['#167574','#b34c3d','#6b4aae'][k];
+  const beat=f>0&&f<1&&s!==3?Math.sin(f*Math.PI):0;
+  const hop=f>=0&&f<.75&&s===2?Math.round(Math.sin(f*Math.PI/.75)*9):0;
+  b.style.transform='translate('+(k===2?Math.round(beat*5):0)+'px,'+(k!==2?-Math.round(beat*4):0)+'px)';
+  b.firstChild.style.transform='rotate('+Math.round((k===1?45:18)*beat)+'deg)';
+  cc[0].style.transform='translateY('+(k===1?-hop:0)+'px)';
+ })
+}
+function loop(now){const rate=[12,4,2,0][prefs.fps];const tick=rate?Math.floor((now-start)*rate/1000):0;if(tick!==last){if(prefs.dim!==1||last<0)draw(tick);last=tick}requestAnimationFrame(loop)}
+function matrix(){
+ const panel=$('matrix'),sil=prefs.crop===2,m=prefs.crop===1?1:2;panel.innerHTML='';const unique=new Set();let count=0;
+ function cell(cls,label){const d=document.createElement('div');d.className=cls;d.textContent=label;panel.append(d);return d}
+ cell('col','');(sil?['16×16','24×24','Quiet','Home']:states).forEach(n=>cell('col',n));
+ ideas.forEach((it,k)=>{cell('row','ABC'[k]+' '+it.name);for(let i=0;i<4;i++){
+  const d=cell('',''),mode=sil?[2,3,1,0][i]:m,st=sil?0:i;
+  for(let z of [1,mode===2?5:mode===3?3:2]){const c=document.createElement('canvas');if(z===1)c.className='raw';d.append(c);
+    const bits=paint(c,k,st,mode,-1,true,z,sil);
+    if(z===1){unique.add(mode+':'+bits);count++}
+    if(z>1){c.style.maxWidth='85%';c.style.height='auto'}
+  }
+ }});
+ $('summary').textContent=sil?'外周だけを比較。耳の谷と左右の高低差、フィンの位置がどの大きさで消えるかを確認できます。':'生成した単色ビット列で '+count+' 枚中 '+unique.size+' 種類の異なる絵を確認。画素の一致を比較した値で、人の識別率ではありません。'
+}
+function mesh(c,k,low){
+ c.width=280;c.height=288;const ctx=c.getContext('2d'),it=ideas[k];let count=0;
+ function project(p){let [x,y,z]=p;return [132+(x-.38*z)*5.4,10+(y+.17*z)*5.1]}
+ function face(poly,col){count+=poly.length-2;ctx.beginPath();poly.forEach((p,i)=>{const a=project(p);i?ctx.lineTo(...a):ctx.moveTo(...a)});ctx.closePath();ctx.fillStyle=col;ctx.fill()}
+ function panel(points,z,col){face(points.map(([x,y])=>[x,y,z]),col)}
+ function solid(points,depth,col,shadow='#8a9ebd'){
+  const front=points.map(([x,y])=>[x,y,0]),back=points.map(([x,y])=>[x,y,-depth]);face(back,shadow);
+  for(let i=0;i<points.length;i++){const j=(i+1)%points.length;face([front[i],front[j],back[j],back[i]],points[i][1]===points[j][1]?'#c3d5e5':shadow)}face(front,col)
+ }
+ function shape(l,t,r,b,a=0){return a?[[l+a,t],[r-a,t],[r,t+a],[r,b-a],[r-a,b],[l+a,b],[l,b-a],[l,t+a]]:[[l,t],[r,t],[r,b],[l,b]]}
+ const white='#fafcff',navy='#15213b',color=it.color;
+ const body=shape(-11,34,11,50,low?0:4);
+ if(low)panel(body,0,'#dce7f7');else solid(body,10,'#e4edff');
+ panel(k===1?[[0,38],[5,42],[0,46],[-5,42]]:shape(-5,40,5,k===2?43:45),.2,color);
+ const ears=[[[[-15,10],[-11,1],[-6,10]],[[6,10],[13,5],[15,10]]],[[[-12,10],[-12,1],[-1,10]],[[1,10],[12,1],[12,10]]],[[[-18,6],[-10,14],[-18,19]],[[18,6],[10,14],[18,19]]]][k];
+ for(const e of ears){if(low)panel(e,0,color);else solid(e,4,color,'#667b9e')}
+ const a=k===2?14:18;
+ solid(shape(-a,9,a,34,low?0:k===2?2:5),12,white);
+ panel(shape(4-a,13,a-4,30,low?0:3),.3,navy);
+ for(const x of [-5.5,5.5])panel(shape(x-2.5,17,x+2.5,k===2?21:23,!low&&k===1?1.5:0),.5,color);
+ panel(shape(-3,26,3,27),.5,color);
+ return count
+}
+ideas.forEach((it,k)=>{const box=document.createElement('article');box.innerHTML='<div class="name"><span class="idx">'+'ABC'[k]+'</span><h3>'+it.name+'</h3></div><div class="mesh"></div><div class="note"><p>'+it.loss+'</p></div>';
+ $('models').append(box);for(const low of [false,true]){const d=document.createElement('div'),c=document.createElement('canvas');d.append(c);const n=mesh(c,k,low);c.setAttribute('aria-label',it.name+' '+n+'面');d.insertAdjacentHTML('beforeend','<small>'+(low?'簡略':'面取り')+'　</small><strong>'+n+' 面</strong>');box.querySelector('.mesh').append(d)}
+});
+matrix();draw(0);requestAnimationFrame(loop);
+</script>
+</html>

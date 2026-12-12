@@ -19,6 +19,7 @@ static i2c_master_dev_handle_t keyboard;
 static bool opt_held;
 static bool fn_held;
 static bool shift_held;
+static bool ctrl_held;
 static unsigned quiet_polls;
 
 static esp_err_t read_register(uint8_t reg, uint8_t *value) {
@@ -102,6 +103,8 @@ static cp_key_event_t decode_key(uint8_t event) {
         fn_held = pressed;
     } else if (code == 7) { // Shift
         shift_held = pressed;
+    } else if (code == 4) { // Ctrl
+        ctrl_held = pressed;
     }
     if (!pressed || code == 0 || code > 68) {
         return (cp_key_event_t){0};
@@ -123,23 +126,26 @@ static cp_key_event_t decode_key(uint8_t event) {
     case 2: // Tab
         key = CP_KEY_TAB;
         break;
+    case 25: // 5 / F5
+        key = fn_held ? CP_KEY_NOTE_RUN : CP_KEY_NONE;
+        break;
     case 48: // M
         key = opt_held ? CP_KEY_MUSIC : CP_KEY_NONE;
         break;
     case 54: // comma / left
-        key = CP_KEY_LEFT;
+        key = ctrl_held ? CP_KEY_NOTE_HOME : CP_KEY_LEFT;
         break;
     case 57: // semicolon / up
-        key = CP_KEY_UP;
+        key = ctrl_held ? CP_KEY_NOTE_CELL_UP : CP_KEY_UP;
         break;
     case 58: // period / down
-        key = CP_KEY_DOWN;
+        key = ctrl_held ? CP_KEY_NOTE_CELL_DOWN : CP_KEY_DOWN;
         break;
     case 64: // slash / right
-        key = CP_KEY_RIGHT;
+        key = ctrl_held ? CP_KEY_NOTE_END : CP_KEY_RIGHT;
         break;
     case 67: // Enter
-        key = CP_KEY_ENTER;
+        key = ctrl_held ? CP_KEY_NOTE_RUN : shift_held ? CP_KEY_NOTE_RUN_NEXT : CP_KEY_ENTER;
         break;
     case 65: // Backspace
         key = CP_KEY_ERASE;
@@ -150,7 +156,13 @@ static cp_key_event_t decode_key(uint8_t event) {
     if (opt_held && (ch == 'l' || ch == 'L')) {
         key = CP_KEY_EXT_LCD;
     }
-    char text = !fn_held && !opt_held && ch >= 32 && ch <= 126 ? ch : '\0';
+    if (opt_held && (ch == 'j' || ch == 'J')) {
+        key = CP_KEY_NOTE_IME;
+    }
+    if (ctrl_held && (ch == 's' || ch == 'S')) {
+        key = CP_KEY_NOTE_SAVE;
+    }
+    char text = !fn_held && !opt_held && !ctrl_held && ch >= 32 && ch <= 126 ? ch : '\0';
     return (cp_key_event_t){key, text};
 }
 
@@ -184,6 +196,7 @@ size_t cp_keyboard_poll(cp_key_event_t keys[CP_KEYBOARD_FIFO_SIZE]) {
         opt_held = false;
         fn_held = false;
         shift_held = false;
+        ctrl_held = false;
     }
     if (status) {
         write_register(TCA8418_INT_STAT, status);

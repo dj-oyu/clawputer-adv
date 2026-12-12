@@ -21,6 +21,8 @@ experiments/api_discovery/runs/
 experiments/api_discovery/logs/
 experiments/api_discovery/.exp-models.json
 
-# Large binary assets (flashed into data partitions when present)
+# Local binary assets; the shared Japanese subset is part of the build source.
 assets/fonts/*.ttf
+!assets/fonts/jp_sans.ttf
 assets/dict/*.bin
+!assets/dict/SKK-JISYO.M.bin

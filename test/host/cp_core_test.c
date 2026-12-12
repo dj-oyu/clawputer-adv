@@ -230,6 +230,34 @@ static int test_music_hud_global_and_wifi_off(void) {
     return 1;
 }
 
+static int test_signage_shortcut(void) {
+    cp_world_t w;
+    cp_init(&w);
+    CHECK(cp_apply(&w, ev0(CP_EV_OPEN_HW)));
+    CHECK(cp_apply(&w, ev0(CP_EV_TOGGLE_SIGNAGE)));
+    CHECK(w.screen == CP_SCREEN_SIGNAGE);
+    CHECK(cp_apply(&w, ev0(CP_EV_TOGGLE_SIGNAGE)));
+    CHECK(w.screen == CP_SCREEN_HOME);
+
+    CHECK(cp_apply(&w, ev1(CP_EV_BEGIN_SETTING_EDIT, CP_EDIT_PICKING)));
+    CHECK(cp_apply(&w, ev1(CP_EV_PREVIEW_SETTING, 50)));
+    CHECK(cp_apply(&w, ev0(CP_EV_TOGGLE_SIGNAGE)));
+    CHECK(cp_safety_ok(&w));
+    CHECK(!cp_can(&w, ev0(CP_EV_COMMIT_SETTING)));
+    CHECK(cp_apply(&w, ev0(CP_EV_GO_BACK)));
+    CHECK(w.setting_edit == CP_EDIT_PICKING && w.preview_value == 50);
+    CHECK(cp_apply(&w, ev0(CP_EV_CANCEL_SETTING)));
+
+    CHECK(cp_apply(&w, ev1(CP_EV_BEGIN_SETTING_EDIT, CP_EDIT_TEXT)));
+    CHECK(!cp_can(&w, ev0(CP_EV_TOGGLE_SIGNAGE)));
+    CHECK(cp_apply(&w, ev0(CP_EV_CANCEL_SETTING)));
+    CHECK(cp_apply(&w, ev0(CP_EV_OPEN_AGENT)));
+    CHECK(cp_apply(&w, ev0(CP_EV_OPEN_NOTE)));
+    CHECK(!cp_can(&w, ev0(CP_EV_TOGGLE_SIGNAGE)));
+    CHECK(w.return_to_agent && cp_safety_ok(&w));
+    return 1;
+}
+
 static void run_case(const char *name, int (*fn)(void)) {
     if (fn()) {
         printf("  [PASS] %s\n", name);
@@ -250,6 +278,7 @@ int main(void) {
     run_case("graceful_yield_and_auto_resume", test_graceful_yield_and_auto_resume);
     run_case("signage_3d_fallback_during_probe", test_signage_3d_fallback_during_probe);
     run_case("music_hud_global_and_wifi_off", test_music_hud_global_and_wifi_off);
+    run_case("signage_shortcut", test_signage_shortcut);
 
     printf("\nSummary: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;

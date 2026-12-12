@@ -20,6 +20,7 @@ typedef struct {
     char output[CP_NOTE_MAX_OUTPUT];
     bool has_output;
     bool output_is_error;
+    bool output_stale;
     uint32_t last_elapsed_ms;
 } cp_note_cell_t;
 
@@ -27,6 +28,9 @@ typedef struct {
     cp_note_cell_t cells[CP_NOTE_MAX_CELLS];
     int count;
     int cursor;
+    uint16_t caret; /* UTF-8 byte offset in the selected cell's source. */
+    bool dirty;
+    bool save_failed;
 } cp_note_t;
 
 void cp_note_init(cp_note_t *n);
@@ -38,6 +42,10 @@ bool cp_note_set_cell(cp_note_t *n, int idx, const char *source);
 bool cp_note_append_text(cp_note_t *n, int idx, const char *utf8, size_t len);
 bool cp_note_backspace(cp_note_t *n, int idx);
 bool cp_note_move_cursor(cp_note_t *n, cp_world_t *w, int delta);
+bool cp_note_move_caret(cp_note_t *n, cp_world_t *w, int columns, int rows);
+bool cp_note_caret_line_edge(cp_note_t *n, bool end);
+bool cp_note_insert_at_caret(cp_note_t *n, const char *utf8, size_t len);
+bool cp_note_erase_at_caret(cp_note_t *n);
 
 /* Evaluate target_idx using Option A (top-down replay of code cells 0..target_idx
  * in an ephemeral 0KB-idle QuickJS VM).

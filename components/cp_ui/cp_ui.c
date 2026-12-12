@@ -57,6 +57,13 @@ static cp_ui_notice_t s_pending_notice;
 static cp_ui_notice_t s_notice;
 static uint64_t s_notice_until_ms;
 static uint64_t s_notice_step_ms;
+enum { NOTICE_MS = 4000, STAR_STEP_MS = 250 };
+/* Index zero is at rest. Only a newly accepted success can start the sequence. */
+static uint8_t s_star_step;
+static const int8_t star_path[][2] = {
+    {0, 0},    {0, 0},   {-30, -16}, {-16, -22}, {-16, -22},
+    {-6, -19}, {3, -17}, {13, -21},  {13, -21},  {17, -27},
+};
 static float s_avatar_y;
 static float s_avatar_vy;
 
@@ -214,6 +221,40 @@ static void draw_str(const mu_dc_t *dc, int x, int y, mu_color_t col, const char
     draw_bitmap_text(dc, x, y, col, s, max_chars, 1);
 }
 
+static void draw_key_hint(const mu_dc_t *dc, int x, int y, mu_color_t color, const char *text) {
+    static const uint16_t enter[7] = {0x000, 0x180, 0x184, 0x186, 0x1ff, 0x006, 0x004};
+    static const uint16_t shift[7] = {0x010, 0x028, 0x044, 0x082, 0x1c7, 0x044, 0x07c};
+    if (y + 7 <= dc->clip.y1 || y > dc->clip.y2) {
+        return;
+    }
+    while (*text && x + 5 < CP_UI_WIDTH - 8) {
+        const uint16_t *rows = NULL;
+        if (strncmp(text, "ENTER:", 6) == 0 || strncmp(text, "ENTER TO ", 9) == 0) {
+            rows = enter;
+        } else if (strncmp(text, "SHIFT+", 6) == 0) {
+            rows = shift;
+        }
+        if (rows) {
+            if (x + 10 >= CP_UI_WIDTH - 8) {
+                break;
+            }
+            for (int row = 0; row < 7; row++) {
+                for (int col = 0; col < 9; col++) {
+                    if (rows[row] & (1u << col)) {
+                        mu_area_t pixel = mu_rect(x + 1 + col, y + row, 1, 1);
+                        mu_fill(dc, &pixel, color);
+                    }
+                }
+            }
+            x += 11;
+            text += 5;
+        } else {
+            draw_bitmap_text(dc, x, y, color, text++, 1, 1);
+            x += 6;
+        }
+    }
+}
+
 static void draw_text_utf8(const mu_dc_t *dc, int x, int y, bool medium, mu_color_t col,
                            const char *s, int fallback_max_chars) {
     if (!s || s[0] == '\0') {
@@ -273,18 +314,56 @@ static void draw_mimi_eye(const mu_dc_t *dc, int x, int y, int scale, mu_color_t
     }
 }
 
+static void draw_star(const mu_dc_t *dc, int x, int y) {
+    const mu_color_t light = MU_RGB(0xFFF0A2);
+    mu_area_t v = mu_rect(x, y - 3, 1, 7);
+    mu_area_t h = mu_rect(x - 3, y, 7, 1);
+    mu_area_t center = mu_rect(x - 1, y - 1, 3, 3);
+    mu_fill(dc, &v, light);
+    mu_fill(dc, &h, light);
+    mu_fill(dc, &center, light);
+}
+
 static void draw_avatar_scaled(const mu_dc_t *dc, int cx, int cy, bool peek_mode,
                                cp_notify_level_t notify, int scale) {
     bool home = s_world.screen == CP_SCREEN_HOME;
-    cy += s_notice.offset_y + (home && !peek_mode ? s_2d_bob * (scale > 1 ? 2 : 1) : 0);
+    unsigned step = scale == 1 && notify == CP_NOTIFY_OK ? s_star_step : 0;
+    /* Quiet only shows the handoff between the ears, never the approach or launch. */
+    if (peek_mode && (step < 3 || step > 7)) {
+        step = 0;
+    }
+    bool bobs = home && !peek_mode && step <= 1;
+    cy += s_notice.offset_y + (bobs ? s_2d_bob * (scale > 1 ? 2 : 1) : 0);
+    /* Anchor the torso. The head takes the weight of each catch, then eases back. */
+    int torso_x = cx;
+    if (!peek_mode) {
+        if (step >= 2 && step <= 4) {
+            cx -= step == 3 ? 2 : 1;
+        } else if (step >= 6 && step <= 8) {
+            cx += step == 7 ? 2 : 1;
+        }
+    }
     /* Mimi always has a tall left ear and a folded right ear. Only the tip follows gaze. */
     int gaze_x = home && !peek_mode && notify == CP_NOTIFY_NONE ? s_gaze_x : 0;
     int gaze_y = home && !peek_mode && notify == CP_NOTIFY_NONE ? s_gaze_y : 0;
     mu_color_t ear_col = MU_RGB(0x5CE1E6);
+    bool catch_left = step >= 2 && step <= 4;
+    bool flick_right = step == 7 || step == 8;
     mu_triangle(dc, cx - 15 * scale, cy - 11 * scale, cx - 7 * scale, cy - 11 * scale,
-                cx + (gaze_x - 11) * scale, cy - 20 * scale, ear_col);
+                cx + (gaze_x - 11) * scale - (catch_left ? 5 : 0), cy - 20 * scale,
+                step == 3 || step == 4 ? MU_RGB(0xFFF0A2) : ear_col);
     mu_triangle(dc, cx + 6 * scale, cy - 11 * scale, cx + 15 * scale, cy - 11 * scale,
-                cx + 13 * scale, cy - 16 * scale, ear_col);
+                cx + 13 * scale, cy - 16 * scale - (flick_right ? 3 : 0),
+                flick_right ? MU_RGB(0xFFF0A2) : ear_col);
+    if (step == 1 || step == 2) {
+        /* Keep the glint on the tip as it turns, until the entire ear lights up. */
+        int tip = cx - (catch_left ? 16 : 11);
+        int base = cx - (catch_left ? 14 : 11);
+        mu_triangle(dc, tip, cy - 20, base - 1, cy - 17, base + 1, cy - 17, MU_RGB(0xFFF0A2));
+    }
+    if (step >= 2) {
+        draw_star(dc, cx + star_path[step][0], cy + star_path[step][1]);
+    }
 
     /* Head shell */
     mu_area_t head = mu_rect(cx - 18 * scale, cy - 12 * scale, 36 * scale, 26 * scale);
@@ -298,22 +377,34 @@ static void draw_avatar_scaled(const mu_dc_t *dc, int cx, int cy, bool peek_mode
     mu_color_t eye_col = MU_RGB(avatar_eye_color(notify));
     int eye_x = cx + gaze_x * scale;
     int eye_y = cy + (gaze_y - 3) * scale;
-    draw_mimi_eye(dc, eye_x - 8 * scale, eye_y, scale, eye_col, notify, gaze_x, gaze_y);
-    draw_mimi_eye(dc, eye_x + 3 * scale, eye_y, scale, eye_col, notify, gaze_x, gaze_y);
+    if (step && !peek_mode) {
+        /* Look towards the incoming star, squeeze shut, then track the release. */
+        int look = step == 1 ? 0 : step < 6 ? -2 : 2;
+        int h = step == 3 ? 1 : 5;
+        mu_area_t l = mu_rect(cx - 8 + look, cy - h + 1, 5, h);
+        mu_area_t r = mu_rect(cx + 3 + look, cy - h + 1, 5, h);
+        mu_fill(dc, &l, eye_col);
+        mu_fill(dc, &r, eye_col);
+    } else {
+        draw_mimi_eye(dc, eye_x - 8 * scale, eye_y, scale, eye_col, notify, gaze_x, gaze_y);
+        draw_mimi_eye(dc, eye_x + 3 * scale, eye_y, scale, eye_col, notify, gaze_x, gaze_y);
+    }
 
     /* Mouth */
     int half = notify == CP_NOTIFY_NONE ? 3 : 2;
-    mu_area_t mouth = mu_rect(cx - half * scale, cy + 5 * scale, 2 * half * scale + 1, scale);
+    int mouth_y = cy + 5 * scale - (peek_mode && scale == 1 ? 1 : 0);
+    mu_area_t mouth = mu_rect(cx - half * scale, mouth_y, 2 * half * scale + 1, scale);
     mu_fill(dc, &mouth, eye_col);
     if (notify == CP_NOTIFY_INFO || notify == CP_NOTIFY_OK) {
-        mu_area_t left = mu_rect(cx - 3 * scale, cy + 4 * scale, scale, scale);
-        mu_area_t right = mu_rect(cx + 3 * scale, cy + 4 * scale, scale, scale);
+        mu_area_t left = mu_rect(cx - 3 * scale, mouth_y - scale, scale, scale);
+        mu_area_t right = mu_rect(cx + 3 * scale, mouth_y - scale, scale, scale);
         mu_fill(dc, &left, eye_col);
         mu_fill(dc, &right, eye_col);
     }
 
     if (!peek_mode) {
         /* Torso visible only in Expressive Home mode; hidden below neck in Quiet mode */
+        cx = torso_x;
         mu_area_t body = mu_rect(cx - 11 * scale, cy + 15 * scale, 22 * scale, 16 * scale);
         mu_rrect(dc, &body, 5 * scale, 0xD2E2FA, 0x99B4DC);
         mu_area_t core = mu_rect(cx - 4 * scale, cy + 20 * scale, 8 * scale, 5 * scale);
@@ -330,7 +421,11 @@ static void draw_avatar_2d(const mu_dc_t *dc, int cx, int cy, bool peek_mode,
 
 static const char *notice_text(void) { return s_has_ttf ? s_notice.text : s_notice_ascii; }
 
-static void layout_notice(notice_layout_t *layout, int limit) {
+static bool editing_prompt(void) {
+    return s_world.screen == CP_SCREEN_HOME && (s_wifi.menu.prompt || s_endpoints.menu.prompt);
+}
+
+static void layout_notice(notice_layout_t *layout, int limit, unsigned max_lines) {
     const char *text = notice_text();
     const char *line = text;
     *layout = (notice_layout_t){.width = limit};
@@ -342,12 +437,12 @@ static void layout_notice(notice_layout_t *layout, int limit) {
     } else if (strlen(text) * 6 < (size_t)limit) {
         layout->width = (int)strlen(text) * 6;
     }
-    while (*line && layout->rows < NOTICE_LINES) {
+    while (*line && layout->rows < max_lines) {
         const char *end;
         const char *next;
         if (s_has_ttf) {
             next = mu_text_line(s_font_sm, line, limit, &end);
-            if (*next && layout->rows == NOTICE_LINES - 1) {
+            if (*next && layout->rows == max_lines - 1) {
                 mu_text_line(s_font_sm, line, limit - mu_text_width(s_font_sm, "..."), &end);
             }
         } else {
@@ -355,7 +450,7 @@ static void layout_notice(notice_layout_t *layout, int limit) {
             size_t capacity = (size_t)limit / 6;
             next = line + (count < capacity ? count : capacity);
             end = next;
-            if (*next && layout->rows == NOTICE_LINES - 1) {
+            if (*next && layout->rows == max_lines - 1) {
                 end -= 3;
             }
         }
@@ -372,7 +467,13 @@ static void draw_notice(const mu_dc_t *dc, int anchor_x, int head_top, int top_l
     if (s_notice.level == CP_NOTIFY_NONE) {
         return;
     }
+    bool prompt = !external && editing_prompt();
+    notice_layout_t prompt_layout;
     const notice_layout_t *layout = &s_notice_layout[external];
+    if (prompt) {
+        layout_notice(&prompt_layout, 200, 2);
+        layout = &prompt_layout;
+    }
     int display_width = external ? CP_UI_EXT_WIDTH : CP_UI_WIDTH;
     int line_height = s_has_ttf ? mu_font_line_h(s_font_sm) : 10;
     int width = layout->width + 12;
@@ -383,7 +484,7 @@ static void draw_notice(const mu_dc_t *dc, int anchor_x, int head_top, int top_l
     } else if (x > display_width - width - 6) {
         x = display_width - width - 6;
     }
-    int y = head_top + s_notice.offset_y - height - 6;
+    int y = prompt ? 76 : head_top + s_notice.offset_y - height - 6;
     if (y < top_limit) {
         y = top_limit;
     }
@@ -489,7 +590,11 @@ static void draw_home_xmb(const mu_dc_t *dc) {
             } else if (item->action == CP_XMB_TEST_PIN_GUARD && s_hardware.guard_result) {
                 description = s_hardware.guard_result;
             }
-            draw_str(dc, 15, y + 8, MU_RGB(0x9FD9E8), description, 20);
+            if (item->action == CP_XMB_TOGGLE_ADC_PROBE && !s_hardware.probes[CP_HW_ADC].active) {
+                draw_key_hint(dc, 15, y + 8, MU_RGB(0x9FD9E8), description);
+            } else {
+                draw_str(dc, 15, y + 8, MU_RGB(0x9FD9E8), description, 20);
+            }
         }
         draw_str(dc, 15, y, selected ? MU_RGB(0xFFFFFF) : MU_RGB(0x9FB2D6), item->title, 20);
     }
@@ -522,7 +627,7 @@ static void draw_zclaw_menu(const mu_dc_t *dc) {
         draw_str(dc, 15, y, selected ? MU_RGB(0xFFFFFF) : MU_RGB(0x9FB2D6), item->title, 20);
         draw_str(dc, 15, y + 9, MU_RGB(0x9FD9E8), zclaw_item_detail(item), 24);
     }
-    draw_str(dc, 8, 122, MU_RGB(0x9FB2D6), "ENTER:SELECT ESC:BACK", 22);
+    draw_key_hint(dc, 8, 122, MU_RGB(0x9FB2D6), "ENTER:SELECT ESC:BACK");
 }
 
 static void draw_setting_picker(const mu_dc_t *dc, const cp_xmb_setting_t *setting, int selected,
@@ -548,7 +653,7 @@ static void draw_setting_picker(const mu_dc_t *dc, const cp_xmb_setting_t *setti
         draw_str(dc, 23, y, i == selected ? MU_RGB(0xFFFFFF) : MU_RGB(0x9FB2D6),
                  setting->options[i], 21);
     }
-    draw_str(dc, 8, 122, MU_RGB(0x9FB2D6), "ENTER:SAVE ESC:CANCEL", 22);
+    draw_key_hint(dc, 8, 122, MU_RGB(0x9FB2D6), "ENTER:SAVE ESC:CANCEL");
 }
 
 static void draw_music_spectrum(const mu_dc_t *dc, int x, int baseline, int width, int max_height,
@@ -572,15 +677,25 @@ static void draw_music_spectrum(const mu_dc_t *dc, int x, int baseline, int widt
 
 enum { MUSIC_HUD_HEIGHT = 30 };
 
+static bool music_hud_visible(void) {
+    return s_world.music_hud &&
+           (!editing_prompt() || s_world.ext_lcd || s_notice.level == CP_NOTIFY_NONE);
+}
+
+static mu_area_t music_hud_area(void) {
+    return mu_rect(8, editing_prompt() ? 84 : 14, 224, MUSIC_HUD_HEIGHT);
+}
+
 static void draw_music_hud(const mu_dc_t *dc, cp_music_state_t music) {
-    mu_area_t hud = mu_rect(8, 14, 224, MUSIC_HUD_HEIGHT);
+    mu_area_t hud = music_hud_area();
+    int y = hud.y1;
     mu_rrect(dc, &hud, 6, 0x181E32, 0x0E1220);
     mu_rrect_border(dc, &hud, 6, 1, MU_RGB(0xFF7EB6));
     if (music == CP_MUSIC_PLAYING) {
-        mu_triangle(dc, 15, 18, 15, 25, 22, 21, MU_RGB(0xFFFFFF));
+        mu_triangle(dc, 15, y + 4, 15, y + 11, 22, y + 7, MU_RGB(0xFFFFFF));
     } else {
-        mu_area_t left = mu_rect(15, 18, 2, 8);
-        mu_area_t right = mu_rect(19, 18, 2, 8);
+        mu_area_t left = mu_rect(15, y + 4, 2, 8);
+        mu_area_t right = mu_rect(19, y + 4, 2, 8);
         mu_fill(dc, &left, MU_RGB(0xFFFFFF));
         mu_fill(dc, &right, MU_RGB(0xFFFFFF));
     }
@@ -588,26 +703,26 @@ static void draw_music_hud(const mu_dc_t *dc, cp_music_state_t music) {
     if (s_has_ttf) {
         const char *end;
         mu_text_line(s_font_sm, title, 135, &end);
-        mu_draw_text_n(dc, 25, 17, s_font_sm, MU_RGB(0xFFFFFF), title, end);
+        mu_draw_text_n(dc, 25, y + 3, s_font_sm, MU_RGB(0xFFFFFF), title, end);
     } else {
-        draw_str(dc, 25, 18, MU_RGB(0xFFFFFF), title, 22);
+        draw_str(dc, 25, y + 4, MU_RGB(0xFFFFFF), title, 22);
     }
     unsigned seconds = s_music.position_ms / 1000;
     char detail[29];
     snprintf(detail, sizeof(detail), "%u:%02u VOL %u%%", seconds / 60, seconds % 60,
              (unsigned)s_music.volume);
     const char *status = music == CP_MUSIC_YIELDED ? "WAITING FOR MEMORY" : s_music.status;
-    draw_str(dc, 15, 29, MU_RGB(0xFF9ECB), status ? status : detail, 24);
+    draw_str(dc, 15, y + 15, MU_RGB(0xFF9ECB), status ? status : detail, 24);
     if (s_music.selected) {
-        mu_area_t track = mu_rect(15, 39, 142, 2);
+        mu_area_t track = mu_rect(15, y + 25, 142, 2);
         mu_fill(dc, &track, MU_RGB(0x364158));
         int width = (int)s_music.progress * 142 / 100;
         if (width) {
-            mu_area_t progress = mu_rect(15, 39, width, 2);
+            mu_area_t progress = mu_rect(15, y + 25, width, 2);
             mu_fill(dc, &progress, MU_RGB(0x5CE1E6));
         }
     }
-    draw_music_spectrum(dc, 166, 37, 54, 14, CP_MUSIC_BANDS, music == CP_MUSIC_PLAYING);
+    draw_music_spectrum(dc, 166, y + 23, 54, 14, CP_MUSIC_BANDS, music == CP_MUSIC_PLAYING);
 }
 
 static void draw_volume_setting(const mu_dc_t *dc) {
@@ -624,7 +739,7 @@ static void draw_volume_setting(const mu_dc_t *dc) {
         mu_area_t fill = mu_rect(12, 74, s_music.volume * 192 / 100, 8);
         mu_fill(dc, &fill, MU_RGB(0xFFD166));
     }
-    draw_str(dc, 8, 122, MU_RGB(0x9FB2D6), "ENTER:SAVE ESC:CANCEL", 31);
+    draw_key_hint(dc, 8, 122, MU_RGB(0x9FB2D6), "ENTER:SAVE ESC:CANCEL");
 }
 
 static void draw_menu(const mu_dc_t *dc, const cp_ui_menu_t *menu, bool endpoints) {
@@ -662,7 +777,7 @@ static void draw_menu(const mu_dc_t *dc, const cp_ui_menu_t *menu, bool endpoint
         }
     }
     const char *footer = menu->status[0] ? menu->status : "ENTER:SELECT  ESC:BACK";
-    draw_str(dc, 8, 122, menu->status[0] ? MU_RGB(0xFFD166) : MU_RGB(0x9FB2D6), footer, 36);
+    draw_key_hint(dc, 8, 122, menu->status[0] ? MU_RGB(0xFFD166) : MU_RGB(0x9FB2D6), footer);
 }
 
 static void draw_book_shelf(const mu_dc_t *dc) {
@@ -685,11 +800,11 @@ static void draw_book_shelf(const mu_dc_t *dc) {
     if (s_books.music && strcmp(footer, "PLAYING") == 0 && s_world.music != CP_MUSIC_PLAYING) {
         footer = s_music.status ? s_music.status : "PAUSED";
     }
-    draw_str(dc, 8, 122, MU_RGB(0x9FB2D6), footer, 36);
+    draw_key_hint(dc, 8, 122, MU_RGB(0x9FB2D6), footer);
 }
 
-static void draw_book_label(const mu_dc_t *dc, int x, int y, int width, bool heading,
-                            mu_color_t ink, const char *label) {
+static void draw_fitted_line(const mu_dc_t *dc, int x, int y, int width, bool heading,
+                             mu_color_t ink, const char *label) {
     if (!*label || y > dc->clip.y2 || y + 24 <= dc->clip.y1) {
         return;
     }
@@ -701,6 +816,102 @@ static void draw_book_label(const mu_dc_t *dc, int x, int y, int width, bool hea
     } else {
         draw_str(dc, x, y + 2, ink, label, width / 6);
     }
+}
+
+enum { NOTE_SOURCE_ROWS = 3 };
+
+static unsigned note_source_rows(const cp_note_cell_t *cell, const char *caret,
+                                 const char *lines[NOTE_SOURCE_ROWS]) {
+    const char *line = cp_note_is_code_cell(cell) ? cp_note_code_body(cell) : cell->source;
+    unsigned count = 0;
+    for (;;) {
+        if (count == NOTE_SOURCE_ROWS) {
+            if (line > caret) {
+                break;
+            }
+            memmove(lines, lines + 1, (NOTE_SOURCE_ROWS - 1) * sizeof(*lines));
+            count--;
+        }
+        lines[count++] = line;
+        const char *newline = strchr(line, '\n');
+        if (!newline) {
+            break;
+        }
+        line = newline + 1;
+    }
+    return count;
+}
+
+static int note_glyph_width(const char *first, const char *end) {
+    if (!s_has_ttf) {
+        return 6;
+    }
+    char glyph[5] = {0};
+    size_t bytes = (size_t)(end - first);
+    if (bytes >= sizeof(glyph)) {
+        return 6;
+    }
+    memcpy(glyph, first, bytes);
+    return mu_text_width(s_font_sm, glyph);
+}
+
+static void draw_note_source_row(const mu_dc_t *dc, int x, int y, const char *line,
+                                 const char *caret, mu_color_t ink) {
+    enum { RIGHT = 187 };
+    if (y > dc->clip.y2 || y + 16 <= dc->clip.y1) {
+        return;
+    }
+    const char *end = line + strcspn(line, "\n");
+    const char *first = line;
+    int caret_width = 0;
+    bool selected = caret >= line && caret <= end;
+    if (selected) {
+        first = caret;
+        while (first > line) {
+            const char *prior = first - 1;
+            while (prior > line && ((unsigned char)*prior & 0xc0u) == 0x80u) {
+                prior--;
+            }
+            int advance = note_glyph_width(prior, first);
+            if (caret_width + advance > RIGHT - x - 3) {
+                break;
+            }
+            caret_width += advance;
+            first = prior;
+        }
+    }
+    if (s_has_ttf) {
+        mu_dc_t clipped = *dc;
+        if (clipped.clip.x2 > RIGHT) {
+            clipped.clip.x2 = RIGHT;
+        }
+        if (clipped.clip.x1 <= clipped.clip.x2) {
+            mu_draw_text_n(&clipped, x, y, s_font_sm, ink, first, end);
+        }
+    } else {
+        int available = (RIGHT - x) / 6;
+        int chars = (int)(end - first);
+        draw_str(dc, x, y + 1, ink, first, chars < available ? chars : available);
+    }
+    if (first != line) {
+        mu_vline(dc, 17, y + 3, y + 8, MU_RGB(0x9FB2D6));
+    }
+    if (selected) {
+        mu_area_t cursor = mu_rect(x + caret_width, y + 2, 2, 9);
+        mu_fill(dc, &cursor, MU_RGB(0xFFD166));
+    }
+}
+
+static void draw_note_result(const mu_dc_t *dc, const cp_note_cell_t *cell, int x, int y,
+                             int right) {
+    mu_color_t ink = cell->output_is_error ? MU_RGB(0xFF5C77) : MU_RGB(0x5EF29D);
+    if (cell->output_stale) {
+        draw_text_utf8(dc, x, y, false, MU_RGB(0x9FB2D6), "LAST", 4);
+        x += 29;
+    }
+    draw_text_utf8(dc, x, y, false, ink, cell->output_is_error ? "ERR" : "=>", 3);
+    x += cell->output_is_error ? 26 : 16;
+    draw_fitted_line(dc, x, y, right - x, false, ink, cell->output);
 }
 
 static void book_page_label(char *out, size_t size) {
@@ -721,7 +932,7 @@ static void draw_book_reader(const mu_dc_t *dc) {
     char page[25];
     book_page_label(page, sizeof(page));
     if (s_world.ext_lcd) {
-        draw_book_label(dc, 10, 22, 212, true, MU_RGB(0x7AD9E8), s_books.chapter_title);
+        draw_fitted_line(dc, 10, 22, 212, true, MU_RGB(0x7AD9E8), s_books.chapter_title);
         int scale = strlen(page) > 11 ? 1 : 2;
         draw_bitmap_text(dc, 10, 44, MU_RGB(0xFFFFFF), page, 132 / (6 * scale), scale);
         char percent[18];
@@ -742,7 +953,7 @@ static void draw_book_reader(const mu_dc_t *dc) {
                                                                      : "BGM PAUSED";
             mu_color_t ink = playing ? MU_RGB(0xFF9ECB) : MU_RGB(0x9FB2D6);
             draw_str(dc, 10, 88, ink, status, 12);
-            draw_book_label(dc, 10, 99, 167, false, ink, s_music.title);
+            draw_fitted_line(dc, 10, 99, 167, false, ink, s_music.title);
         } else {
             draw_str(dc, 10, 91, MU_RGB(0x9FB2D6), "BGM --", 6);
         }
@@ -753,7 +964,7 @@ static void draw_book_reader(const mu_dc_t *dc) {
             snprintf(number, sizeof(number), "%u/%u", s_books.page, s_books.total);
         }
         int number_x = 232 - (int)strlen(number) * 6;
-        draw_book_label(dc, 8, 15, number_x - 16, false, MU_RGB(0x9FD9E8), s_books.chapter_title);
+        draw_fitted_line(dc, 8, 15, number_x - 16, false, MU_RGB(0x9FD9E8), s_books.chapter_title);
         draw_str(dc, number_x, 19, MU_RGB(0x9FB2D6), number, 24);
         mu_hline(dc, 8, 232, 29, MU_RGB(0x375171));
         for (unsigned i = 0; i < s_books.rows; i++) {
@@ -778,13 +989,18 @@ static void draw_external_book(const mu_dc_t *dc) {
     char page[25];
     book_page_label(page, sizeof(page));
     int page_x = CP_UI_EXT_WIDTH - 12 - (int)strlen(page) * 6;
-    draw_book_label(dc, 10, 4, page_x - 16, false, MU_RGB(0x7AD9E8), label);
+    draw_fitted_line(dc, 10, 4, page_x - 16, false, MU_RGB(0x7AD9E8), label);
     draw_str(dc, page_x, 8, MU_RGB(0x9FB2D6), page, 24);
     for (unsigned i = 0; i < s_books.rows; i++) {
         bool code = (s_books.code_lines & (1u << i)) != 0;
-        draw_book_label(dc, 16, 37 + (int)i * 25, 284, true,
-                        code ? MU_RGB(0x5EF29D) : MU_RGB(0xE5EBF7), s_books.lines[i]);
+        draw_fitted_line(dc, 16, 37 + (int)i * 25, 284, true,
+                         code ? MU_RGB(0x5EF29D) : MU_RGB(0xE5EBF7), s_books.lines[i]);
     }
+}
+
+static const cp_ui_adc_sample_t *latest_adc_sample(void) {
+    unsigned last = (s_hardware.adc_next + CP_HW_ADC_HISTORY - 1) % CP_HW_ADC_HISTORY;
+    return s_hardware.adc_count ? &s_hardware.adc_history[last] : NULL;
 }
 
 static void draw_hw_monitor(const mu_dc_t *dc) {
@@ -795,17 +1011,26 @@ static void draw_hw_monitor(const mu_dc_t *dc) {
     };
     static const char *const switch_names[] = {"GPIO1 ADC", "I2C PING", "GPIO2 INPUT"};
     bool switchboard = s_world.ext_lcd;
+    bool blocked = !cp_pin_allowed(s_world.guard, CP_PIN_EXT, CP_PIN_OP_READ);
+    const cp_ui_adc_sample_t *last_adc = latest_adc_sample();
     mu_area_t shade = mu_rect(0, 15, CP_UI_WIDTH, CP_UI_HEIGHT - 15);
     mu_fill_opa(dc, &shade, MU_RGB(0x0C101A), 100);
     if (switchboard) {
         draw_str(dc, 8, 20, MU_RGB(0xC792EA), "PROBE SWITCHBOARD", 22);
+        if (blocked) {
+            draw_str(dc, 157, 20, MU_RGB(0xFF8FA3), "LOCKED", 6);
+        }
     } else {
-        const char *adc = s_hardware.probes[CP_HW_ADC].result;
+        const cp_ui_probe_t *adc = &s_hardware.probes[CP_HW_ADC];
         const char *pir = s_hardware.probes[CP_HW_PIR].result;
         char g1[24];
         char g2[24];
-        snprintf(g1, sizeof(g1), "G1:%s", *adc ? adc : "--");
-        snprintf(g2, sizeof(g2), "G2:%s", *pir ? pir : "--");
+        const char *g1_value = last_adc ? "LAST" : "--";
+        if (adc->active && s_hardware.adc_status == CP_HW_ADC_CURRENT) {
+            g1_value = adc->result;
+        }
+        snprintf(g1, sizeof(g1), "G1:%s", blocked ? "BLOCKED" : g1_value);
+        snprintf(g2, sizeof(g2), "G2:%s", blocked ? "BLOCKED" : *pir ? pir : "--");
         const char *const pins[] = {g1, g2, "G8:SDA", "G9:SCL", "G37:LCD", "G40:SD"};
         draw_str(dc, 6, 17, MU_RGB(0x5EF29D), "GPIO / BUS", 12);
         for (int i = 0; i < 6; i++) {
@@ -842,9 +1067,16 @@ static void draw_hw_monitor(const mu_dc_t *dc) {
             mu_fill(dc, &led, probe->active ? MU_RGB(0x5EF29D) : MU_RGB(0x657391));
             draw_str(dc, 16, y + 1, selected ? MU_RGB(0xFFFFFF) : MU_RGB(0xB7C4E0), names[i], 23);
             char status[42];
-            if (probe->active && probe->result[0]) {
+            if (blocked) {
+                snprintf(status, sizeof(status), "%s", probe->active ? "ON  BLOCKED" : "OFF");
+            } else if (probe->active && i == CP_HW_ADC &&
+                       s_hardware.adc_status == CP_HW_ADC_WAITING) {
+                snprintf(status, sizeof(status), "ON  WAITING");
+            } else if (probe->active && probe->result[0]) {
                 snprintf(status, sizeof(status), "ON %uS %s %uMS", (unsigned)probe->interval_s,
                          probe->result, (unsigned)probe->elapsed_ms);
+            } else if (!probe->active && i == CP_HW_ADC && last_adc) {
+                snprintf(status, sizeof(status), "OFF LAST %u MV", last_adc->mv);
             } else if (probe->result[0]) {
                 snprintf(status, sizeof(status), "OFF LAST %s", probe->result);
             } else {
@@ -854,7 +1086,7 @@ static void draw_hw_monitor(const mu_dc_t *dc) {
                      27);
         }
     }
-    draw_str(dc, 6, 124, MU_RGB(0x9FB2D6), "ENTER:TOGGLE ESC:BACK", 24);
+    draw_key_hint(dc, 6, 124, MU_RGB(0x9FB2D6), "ENTER:TOGGLE ESC:BACK");
 }
 
 static const cp_xmb_setting_t *active_picker(void) {
@@ -925,6 +1157,10 @@ static bool avatar_on_external(void) {
            (s_world.screen == CP_SCREEN_HOME || s_world.screen == CP_SCREEN_SIGNAGE);
 }
 
+static bool home_modal(void) {
+    return s_wifi.menu.visible || s_books.shelf || s_music.editing_volume || s_xmb.zclaw_menu;
+}
+
 static void draw_cardputer_avatar(const mu_dc_t *dc, bool bubble_only) {
     if (avatar_on_external()) {
         return;
@@ -933,8 +1169,7 @@ static void draw_cardputer_avatar(const mu_dc_t *dc, bool bubble_only) {
     int y = 129;
     bool peek = true;
     if (s_world.screen == CP_SCREEN_HOME) {
-        bool modal =
-            s_wifi.menu.visible || s_books.shelf || s_music.editing_volume || s_xmb.zclaw_menu;
+        bool modal = home_modal();
         if (modal && s_notice.level == CP_NOTIFY_NONE) {
             return;
         }
@@ -949,6 +1184,9 @@ static void draw_cardputer_avatar(const mu_dc_t *dc, bool bubble_only) {
         peek = false;
     }
     if (bubble_only) {
+        if (s_world.screen == CP_SCREEN_NOTE && s_notice.note_save_status) {
+            return;
+        }
         draw_notice(dc, x, y - (s_stage ? 38 : 20), s_world.music_hud ? 50 : 16, false);
     } else if (s_stage) {
         cp_avatar_draw(s_stage, dc);
@@ -970,8 +1208,19 @@ static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
     mu_hline(dc, 0, CP_UI_WIDTH - 1, 14, MU_RGB(0x2B3A5E));
 
     const char *title = "CLAWPUTER // XMB";
+    mu_color_t title_color = MU_RGB(0x5CE1E6);
     if (s_world.screen == CP_SCREEN_NOTE) {
-        title = "NOTES // QUICKJS";
+        if (s_notice.level != CP_NOTIFY_NONE && s_notice.note_save_status &&
+            (s_notice.level != CP_NOTIFY_OK || !s_note.dirty)) {
+            title = s_notice.level == CP_NOTIFY_OK ? "NOTE SAVED" : "NOTE SAVE FAILED";
+            title_color = MU_RGB(avatar_eye_color(s_notice.level));
+        } else if (s_note.save_failed) {
+            title = "NOTES* CTRL+S:RETRY";
+        } else if (s_note.dirty) {
+            title = "NOTES* CTRL+S:SAVE";
+        } else {
+            title = "NOTES // QUICKJS";
+        }
     } else if (s_world.screen == CP_SCREEN_AGENT) {
         title = "AGENT // ZCLAW";
     } else if (s_world.screen == CP_SCREEN_EPUB) {
@@ -986,7 +1235,7 @@ static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
         mu_text_line(s_font_sm, title, 145, &end);
         mu_draw_text_n(dc, 6, 1, s_font_sm, MU_RGB(0x5CE1E6), title, end);
     } else {
-        draw_text_utf8(dc, 6, 1, false, MU_RGB(0x5CE1E6), title, 20);
+        draw_text_utf8(dc, 6, 1, false, title_color, title, 20);
     }
 
     if (s_ime.on) {
@@ -994,6 +1243,8 @@ static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
         mu_rrect(dc, &badge, 3, 0x264A7A, 0x1A3359);
         const char *mode_lbl = (s_ime.mode == SKK_MODE_KATA) ? "ア" : "あ";
         draw_text_utf8(dc, 162, 1, false, MU_RGB(0xFFD166), s_has_ttf ? mode_lbl : "JP", 2);
+    } else if (s_world.screen == CP_SCREEN_NOTE) {
+        draw_str(dc, 148, 3, MU_RGB(0x9FB2D6), "OPT+J", 5);
     }
 
     char dram_lbl[16];
@@ -1028,7 +1279,7 @@ static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
     } else if (s_world.screen == CP_SCREEN_NOTE) {
         /* Quiet translucent notebook sheet + cells with = code gutter & immutable => output */
         bool show_ime = s_ime.on && (s_ime.preedit[0] != '\0' || s_ime.cand_count > 0);
-        int sheet_h = show_ime ? 84 : 112;
+        int sheet_h = show_ime ? 84 : 102;
         mu_area_t sheet = mu_rect(6, 18, 192, sheet_h);
         mu_fill_opa(dc, &sheet, MU_RGB(0x0D1324), 210);
         mu_rrect_border(dc, &sheet, 4, 1, MU_RGB(0x2D406B));
@@ -1036,57 +1287,91 @@ static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
         int row_h = s_has_ttf ? 13 : 11;
         int max_y = 18 + sheet_h - row_h;
         int y = 21;
-        int start_idx = 0;
+        int start_idx = s_note.cursor;
         int end_idx = s_note.count;
+        const cp_note_cell_t *current = &s_note.cells[s_note.cursor];
+        const char *caret = current->source + s_note.caret;
+        const char *lines[NOTE_SOURCE_ROWS];
+        unsigned current_rows = note_source_rows(current, caret, lines);
         if (s_world.ext_lcd) {
-            start_idx = s_note.cursor;
             end_idx = start_idx < s_note.count ? start_idx + 1 : s_note.count;
-        } else if (s_note.cursor >= 4) {
-            start_idx = s_note.cursor - 3;
+        } else if (start_idx < s_note.count) {
+            int selected_last_y = y + row_h * ((int)current_rows - 1 + current->has_output);
+            while (start_idx > 0) {
+                int previous_height = row_h * (s_note.cells[start_idx - 1].has_output ? 2 : 1) + 2;
+                if (selected_last_y + previous_height > max_y) {
+                    break;
+                }
+                selected_last_y += previous_height;
+                start_idx--;
+            }
         }
         for (int i = start_idx; i < end_idx && y <= max_y; i++) {
             const cp_note_cell_t *c = &s_note.cells[i];
             bool is_code = cp_note_is_code_cell(c);
             bool active = (i == s_note.cursor);
-            int cell_h = c->has_output ? (row_h * 2 + 1) : (row_h + 1);
+            int source_rows = active ? (int)current_rows : 1;
+            int cell_h = row_h * (source_rows + c->has_output) + 1;
             if (active) {
                 mu_area_t hi = mu_rect(9, y - 1, 186, cell_h);
                 mu_fill_opa(dc, &hi, MU_RGB(0x1F355C), 160);
             }
-            if (is_code) {
+            if (active) {
+                const char *first = is_code ? cp_note_code_body(c) : c->source;
+                for (unsigned row = 0; row < current_rows; row++) {
+                    int row_y = y + (int)row * row_h;
+                    if (is_code && lines[row] == first) {
+                        draw_text_utf8(dc, 11, row_y, false, MU_RGB(0x5CE1E6), "=", 1);
+                    } else if (lines[row] != first) {
+                        mu_vline(dc, 12, row_y + 2, row_y + 8, MU_RGB(0x7784A3));
+                    }
+                    draw_note_source_row(dc, 20, row_y, lines[row], caret,
+                                         is_code ? MU_RGB(0xE8F1FF) : MU_RGB(0xFFD166));
+                }
+            } else if (is_code) {
                 /* Distinct '=' gutter accent */
                 draw_text_utf8(dc, 11, y, false, MU_RGB(0x5CE1E6), "=", 1);
-                draw_text_utf8(dc, 20, y, false, MU_RGB(0xE8F1FF), cp_note_code_body(c), 28);
+                draw_fitted_line(dc, 20, y, 170, false, MU_RGB(0xE8F1FF), cp_note_code_body(c));
             } else {
-                draw_text_utf8(dc, 11, y, false, MU_RGB(0xFFD166), c->source, 30);
+                draw_fitted_line(dc, 11, y, 179, false, MU_RGB(0xFFD166), c->source);
             }
-            y += row_h;
+            y += row_h * source_rows;
             if (c->has_output && y <= max_y) {
-                mu_color_t out_col = c->output_is_error ? MU_RGB(0xFF5C77) : MU_RGB(0x5EF29D);
-                draw_text_utf8(dc, 14, y, false, out_col, "=>", 2);
-                draw_text_utf8(dc, 30, y, false, out_col, c->output, 26);
+                draw_note_result(dc, c, 14, y, 190);
                 y += row_h;
             }
             y += 2;
+        }
+        if (!show_ime && s_note.cursor < s_note.count) {
+            bool code = cp_note_is_code_cell(&s_note.cells[s_note.cursor]);
+            draw_key_hint(dc, 6, 123, MU_RGB(0x9FB2D6),
+                          code ? "CTRL+ENTER:RUN  SHIFT+ENTER:NEXT"
+                               : "UP/DN:CELL CTRL+S:SAVE ESC:BACK");
         }
         if (show_ime) {
             mu_area_t bar_ime = mu_rect(6, 104, 192, 28);
             mu_fill_opa(dc, &bar_ime, MU_RGB(0x121D36), 235);
             mu_rrect_border(dc, &bar_ime, 4, 1, MU_RGB(0x5CE1E6));
             if (s_ime.preedit[0] != '\0') {
-                draw_text_utf8(dc, 11, 105, false, MU_RGB(0xFFD166), s_ime.preedit, 28);
-                mu_hline(dc, 11, 120, 117, MU_RGB(0xFFD166));
+                draw_fitted_line(dc, 11, 105, 182, false, MU_RGB(0xFFD166), s_ime.preedit);
+                mu_hline(dc, 11, 191, 117, MU_RGB(0xFFD166));
             }
-            int cx = 11;
-            for (int k = 0; k < s_ime.cand_count && k < 4 && cx < 182; k++) {
-                bool picked = (k == s_ime.sel);
-                if (picked) {
-                    mu_area_t sel_bg = mu_rect(cx - 2, 118, 42, 12);
-                    mu_fill_opa(dc, &sel_bg, MU_RGB(0x28558A), 210);
+            int selected = s_ime.sel;
+            if (selected >= 0 && selected < s_ime.cand_count) {
+                int x = selected > 0 ? 49 : 11;
+                int width = selected + 1 < s_ime.cand_count ? 151 - x : 192 - x;
+                mu_area_t selection = mu_rect(x, 118, width, 13);
+                mu_fill(dc, &selection, MU_RGB(0x5CE1E6));
+                draw_fitted_line(dc, x + 2, 118, width - 4, false, MU_RGB(0x121D36),
+                                 s_ime.cands[selected]);
+                if (selected > 0) {
+                    draw_fitted_line(dc, 11, 118, 36, false, MU_RGB(0x9FB2D6),
+                                     s_ime.cands[selected - 1]);
                 }
-                draw_text_utf8(dc, cx, 118, false, picked ? MU_RGB(0xFFFFFF) : MU_RGB(0x9FB2D6),
-                               s_ime.cands[k], 8);
-                cx += 44;
+                if (selected + 1 < s_ime.cand_count) {
+                    draw_fitted_line(dc, 155, 118, 37, false, MU_RGB(0x9FB2D6),
+                                     s_ime.cands[selected + 1]);
+                }
             }
         }
     } else if (s_world.screen == CP_SCREEN_HW) {
@@ -1105,15 +1390,15 @@ static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
             draw_text_utf8(dc, 8, 105, false, MU_RGB(0xFF9ECB), s_music.title, 23);
         }
         draw_str(dc, 8, 122, MU_RGB(0x9FB2D6), "TAB:HOME", 8);
-    } else {
+    } else if (s_world.screen == CP_SCREEN_AGENT) {
         mu_area_t sheet = mu_rect(8, 22, 184, 96);
         mu_fill_opa(dc, &sheet, MU_RGB(0x0D1324), 205);
         mu_rrect_border(dc, &sheet, 4, 1, MU_RGB(0x2D406B));
-        draw_text_utf8(dc, 16, 34, true, MU_RGB(0xE8F1FF), title, 24);
-        draw_text_utf8(dc, 16, 52, false, MU_RGB(0x9FB2D6), "MU ENGINE LIVE RGB565", 24);
+        draw_text_utf8(dc, 16, 34, false, MU_RGB(0x5CE1E6), "N: OPEN NOTE", 24);
+        draw_text_utf8(dc, 16, 52, false, MU_RGB(0x9FB2D6), "ESC: HOME", 24);
     }
     draw_cardputer_avatar(dc, false);
-    if (s_world.music_hud) {
+    if (music_hud_visible()) {
         draw_music_hud(dc, s_world.music);
     }
     draw_cardputer_avatar(dc, true);
@@ -1191,21 +1476,23 @@ static void draw_ext_notes(const mu_dc_t *dc) {
         if (code) {
             draw_ext_line(dc, 16, y, false, MU_RGB(0x5CE1E6), "=");
         }
-        draw_ext_line(dc, 29, y, false, MU_RGB(0xE5EBF7),
-                      code ? cp_note_code_body(cell) : cell->source);
+        const char *source = code ? cp_note_code_body(cell) : cell->source;
+        bool more_lines = strchr(source, '\n') != NULL;
+        draw_fitted_line(dc, 29, y, more_lines ? 249 : 275, false, MU_RGB(0xE5EBF7), source);
+        if (more_lines) {
+            draw_ext_line(dc, 283, y, false, MU_RGB(0x9FB2D6), "...");
+        }
         if (height > 19) {
-            mu_color_t color = cell->output_is_error ? MU_RGB(0xFF5C77) : MU_RGB(0xC792EA);
-            draw_ext_line(dc, 29, y + 16, false, color, "=>");
-            draw_ext_line(dc, 50, y + 16, false, color, cell->output);
+            draw_note_result(dc, cell, 29, y + 16, 304);
             y += 16;
         }
     }
 }
 
-static void draw_adc_trace(const mu_dc_t *dc) {
+static void draw_adc_trace(const mu_dc_t *dc, bool live, bool blocked) {
     enum { LEFT = 45, RIGHT = 298, TOP = 55, BOTTOM = 126, MAX_MV = 3300 };
     const mu_color_t grid = MU_RGB(0x263951);
-    const mu_color_t ink = MU_RGB(0x5EF29D);
+    mu_color_t ink = live ? MU_RGB(0x5EF29D) : MU_RGB(0x7784A3);
     for (int i = 0; i <= 4; i++) {
         mu_hline(dc, LEFT, RIGHT, TOP + (BOTTOM - TOP) * i / 4, grid);
         mu_vline(dc, LEFT + (RIGHT - LEFT) * i / 4, TOP, BOTTOM, grid);
@@ -1214,7 +1501,7 @@ static void draw_adc_trace(const mu_dc_t *dc) {
     draw_str(dc, 24, BOTTOM - 6, MU_RGB(0x9FB2D6), "0V", 2);
     draw_str(dc, LEFT, 132, MU_RGB(0x9FB2D6), "-120S", 5);
     draw_str(dc, RIGHT - 15, 132, MU_RGB(0x9FB2D6), "LAST", 4);
-    if (!s_hardware.adc_count || dc->clip.y1 > BOTTOM + 1 || dc->clip.y2 < TOP - 1) {
+    if (blocked || !s_hardware.adc_count || dc->clip.y1 > BOTTOM + 1 || dc->clip.y2 < TOP - 1) {
         return;
     }
     unsigned slot = (s_hardware.adc_next + CP_HW_ADC_HISTORY - 1) % CP_HW_ADC_HISTORY;
@@ -1252,7 +1539,7 @@ static void draw_adc_trace(const mu_dc_t *dc) {
 static void draw_ext_hardware(const mu_dc_t *dc) {
     mu_area_t header = mu_rect(0, 0, CP_UI_EXT_WIDTH, 22);
     mu_fill_opa(dc, &header, MU_RGB(0x141C2C), 216);
-    draw_ext_line(dc, 10, 3, true, MU_RGB(0x5EF29D), "GPIO1 LIVE TELEMETRY & BUS MATRIX");
+    draw_ext_line(dc, 10, 3, true, MU_RGB(0x5EF29D), "GPIO1 / ADC & BUS MATRIX");
 
     mu_area_t graph = mu_rect(12, 30, 296, 116);
     mu_fill_opa(dc, &graph, MU_RGB(0x080C14), 213);
@@ -1261,17 +1548,31 @@ static void draw_ext_hardware(const mu_dc_t *dc) {
     const cp_ui_probe_t *i2c = &s_hardware.probes[CP_HW_I2C];
     const cp_ui_probe_t *pir = &s_hardware.probes[CP_HW_PIR];
     bool blocked = !cp_pin_allowed(s_world.guard, CP_PIN_EXT, CP_PIN_OP_READ);
-    char status[46];
-    const char *mode = blocked ? "BLOCKED" : adc->active ? "ON" : "OFF";
-    snprintf(status, sizeof(status), "GPIO1/ADC  %s  %s", mode,
-             !blocked && adc->result[0] ? adc->result : "");
-    draw_str(dc, 20, 39, MU_RGB(0x7EE3B8), status, 43);
-    draw_adc_trace(dc);
+    bool live = !blocked && adc->active && s_hardware.adc_status == CP_HW_ADC_CURRENT;
+    static const char *const adc_modes[] = {
+        [CP_HW_ADC_WAITING] = "WAITING",
+        [CP_HW_ADC_CURRENT] = "LIVE",
+        [CP_HW_ADC_ERROR] = "READ ERROR",
+    };
+    const char *sample_mode = adc->active ? adc_modes[s_hardware.adc_status] : "STOPPED";
+    const char *mode = blocked ? "BLOCKED" : sample_mode;
+    char voltage[12] = "--";
+    const cp_ui_adc_sample_t *last_adc = latest_adc_sample();
+    if (!blocked && last_adc) {
+        snprintf(voltage, sizeof(voltage), "%u MV", last_adc->mv);
+    }
+    char status[30];
+    snprintf(status, sizeof(status), "%s   %s%s", mode,
+             !blocked && !live && s_hardware.adc_count ? "LAST " : "", voltage);
+    mu_color_t status_ink = blocked ? MU_RGB(0xFF8FA3) : live ? MU_RGB(0x7EE3B8) : MU_RGB(0x9FB2D6);
+    draw_str(dc, 20, 39, status_ink, status, 29);
+    draw_adc_trace(dc, live, blocked);
 
     const char *const names[] = {"G1 (ADC)", "G2 (IN)",    "G8 (SDA)",
                                  "G9 (SCL)", "G37 (LOCK)", "G40 (LOCK)"};
-    const char *const values[] = {adc->result, pir->result, i2c->result,
-                                  i2c->result, "LCD",       "SD / LCD"};
+    const char *const values[] = {voltage, pir->result, i2c->result, i2c->result, "LCD", "SD"};
+    const bool historical[] = {s_hardware.adc_count && !live, !pir->active && pir->result[0],
+                               !i2c->active && i2c->result[0], !i2c->active && i2c->result[0]};
     for (int i = 0; i < 6; i++) {
         bool internal = i >= 4;
         int x = 12 + 100 * (i % 3);
@@ -1280,6 +1581,9 @@ static void draw_ext_hardware(const mu_dc_t *dc) {
         uint32_t color = internal || blocked ? 0xFF8FA3 : 0x8EF5FA;
         mu_rrect(dc, &card, 4, internal || blocked ? 0x412332 : 0x142A3A, 0x111C2B);
         draw_str(dc, x + 6, y + 5, MU_RGB(color), names[i], 14);
+        if (!internal && !blocked && historical[i]) {
+            draw_str(dc, x + 66, y + 5, MU_RGB(0x9FB2D6), "LAST", 4);
+        }
         const char *value = blocked && !internal ? "BLOCKED" : *values[i] ? values[i] : "--";
         draw_str(dc, x + 6, y + 16, MU_RGB(0xDCE6FF), value, 14);
     }
@@ -1334,6 +1638,14 @@ static void draw_ext_menu(const mu_dc_t *dc, const cp_ui_menu_t *menu) {
 
 static void draw_ext_wifi(const mu_dc_t *dc) {
     const cp_ui_menu_t *menu = &s_wifi.menu;
+    if (s_wifi.radio_preview != CP_UI_WIFI_RADIO_NO_PREVIEW) {
+        bool preview_on = s_wifi.radio_preview == CP_UI_WIFI_RADIO_PREVIEW_ON;
+        draw_ext_setting_value(dc, "WI-FI RADIO", true, preview_on ? "ON" : "OFF",
+                               preview_on ? "Allow Wi-Fi connections" : "Turn Wi-Fi off");
+        draw_ext_line(dc, 16, 148, false, MU_RGB(0x9FD9E8),
+                      s_world.wifi_on ? "CURRENT: ON" : "CURRENT: OFF");
+        return;
+    }
     if (!s_wifi.show_scan) {
         draw_ext_menu(dc, menu);
         if (menu->prompt) {
@@ -1657,6 +1969,9 @@ void cp_ui_sync(const cp_world_t *w, const cp_note_t *note, cp_xmb_t xmb) {
     }
     if (mu_lock(200)) {
         bool display_changed = s_world.ext_lcd != w->ext_lcd;
+        if (display_changed || s_world.screen != w->screen || w->music_hud) {
+            s_star_step = 0;
+        }
         cp_bg_scene_t previous_scene = visible_scene();
         cp_bg_mode_t previous_mode = cp_bg_mode(&s_world);
         bool playback_changed = s_world.music != w->music;
@@ -1686,7 +2001,7 @@ void cp_ui_sync(const cp_world_t *w, const cp_note_t *note, cp_xmb_t xmb) {
 
 size_t cp_ui_avatar_bytes(void) { return s_stage ? sizeof(*s_stage) : 0; }
 
-void cp_ui_notify(cp_notify_level_t level, const char *text) {
+static void notify(cp_notify_level_t level, const char *text, bool note_save_status) {
     if (level <= CP_NOTIFY_NONE || level > CP_NOTIFY_ERR || !text || !*text ||
         level < s_pending_notice.level) {
         return;
@@ -1710,7 +2025,14 @@ void cp_ui_notify(cp_notify_level_t level, const char *text) {
         s_pending_notice.text[i] = c < 32 || c == 127 ? ' ' : (char)c;
     }
     s_pending_notice.text[size] = '\0';
+    s_pending_notice.note_save_status = note_save_status;
     s_pending_notice.level = level;
+}
+
+void cp_ui_notify(cp_notify_level_t level, const char *text) { notify(level, text, false); }
+
+void cp_ui_notify_note_save(bool ok) {
+    notify(ok ? CP_NOTIFY_OK : CP_NOTIFY_ERR, ok ? "NOTE SAVED" : "NOTE SAVE FAILED", true);
 }
 
 const cp_ui_notice_t *cp_ui_notice(void) { return &s_notice; }
@@ -1719,6 +2041,7 @@ void cp_ui_clear_notice(void) {
     s_pending_notice.level = CP_NOTIFY_NONE;
     if (s_screen && mu_lock(-1)) {
         s_notice = (cp_ui_notice_t){0};
+        s_star_step = 0;
         s_notice_until_ms = 0;
         s_avatar_y = s_avatar_vy = 0;
         cp_ui_ext_refresh();
@@ -1730,7 +2053,12 @@ void cp_ui_clear_notice(void) {
 static void accept_notice(uint64_t now_ms) {
     s_notice = s_pending_notice;
     s_pending_notice.level = CP_NOTIFY_NONE;
-    s_notice_until_ms = now_ms + (s_notice.level == CP_NOTIFY_ERR ? 5200u : 4000u);
+    unsigned duration = s_notice.level == CP_NOTIFY_ERR ? 5200u : NOTICE_MS;
+    if (s_world.screen == CP_SCREEN_NOTE && s_notice.note_save_status &&
+        s_notice.level == CP_NOTIFY_OK) {
+        duration = 2000u;
+    }
+    s_notice_until_ms = now_ms + duration;
     if (!s_has_ttf) {
         size_t index = 0;
         for (const unsigned char *ch = (const unsigned char *)s_notice.text; *ch; ch++) {
@@ -1740,8 +2068,8 @@ static void accept_notice(uint64_t now_ms) {
         }
         s_notice_ascii[index] = '\0';
     }
-    layout_notice(&s_notice_layout[0], 152);
-    layout_notice(&s_notice_layout[1], 200);
+    layout_notice(&s_notice_layout[0], 152, NOTICE_LINES);
+    layout_notice(&s_notice_layout[1], 200, NOTICE_LINES);
 }
 
 void cp_ui_poll_notice(uint64_t now_ms, bool animate) {
@@ -1759,14 +2087,22 @@ void cp_ui_poll_notice(uint64_t now_ms, bool animate) {
     uint64_t elapsed = now_ms - s_notice_step_ms;
     if (pending) {
         accept_notice(now_ms);
+        bool eligible =
+            s_notice.level == CP_NOTIFY_OK && !s_world.music_hud &&
+            !(s_world.screen == CP_SCREEN_NOTE && s_notice.note_save_status) &&
+            s_world.screen != CP_SCREEN_SIGNAGE && !avatar_on_external() &&
+            (s_world.screen != CP_SCREEN_HOME || (!home_modal() && s_notice_layout[0].rows == 1));
+        s_star_step = animate && eligible ? 1 : 0;
         s_avatar_y = fminf(s_avatar_y, -3);
         s_avatar_vy = s_notice.level == CP_NOTIFY_ERR ? -105 : -76;
         elapsed = 0;
     } else if (expired) {
         s_notice = (cp_ui_notice_t){0};
+        s_star_step = 0;
     }
     target = s_notice.level != CP_NOTIFY_NONE && cp_bg_mode(&s_world) == CP_BG_QUIET ? -8 : 0;
-    if (!animate) {
+    /* The success cue has its own movement. Keep the bubble fixed from frame one. */
+    if (!animate || s_star_step) {
         s_avatar_y = target;
         s_avatar_vy = 0;
     } else {
@@ -1846,24 +2182,39 @@ static void poll_2d_avatar(uint64_t now_ms, bool animate) {
         bob = (int)lroundf((playing ? 3 : 2) * sinf(angle));
     }
     bool blink = animate && now_ms % 3700 >= 3590;
+    unsigned step = 0;
+    if (s_star_step && animate && now_ms < s_notice_until_ms && !(home && home_modal())) {
+        unsigned elapsed = NOTICE_MS - (unsigned)(s_notice_until_ms - now_ms);
+        unsigned next = elapsed / STAR_STEP_MS + 1;
+        if (next < sizeof(star_path) / sizeof(star_path[0])) {
+            step = next;
+        }
+    }
+    if (step == 1) {
+        bob = s_2d_bob;
+    }
     int gaze_x = 0;
     int gaze_y = 0;
     if (animate && home) {
         gaze_x = s_gaze_key == CP_KEY_LEFT ? -2 : s_gaze_key == CP_KEY_RIGHT ? 2 : 0;
         gaze_y = s_gaze_key == CP_KEY_UP ? -1 : s_gaze_key == CP_KEY_DOWN ? 1 : 0;
     }
-    if ((bob == s_2d_bob && blink == s_2d_blink && gaze_x == s_gaze_x && gaze_y == s_gaze_y) ||
+    if ((step == s_star_step && bob == s_2d_bob && blink == s_2d_blink && gaze_x == s_gaze_x &&
+         gaze_y == s_gaze_y) ||
         !mu_lock(0)) {
         return;
     }
     s_2d_bob = bob;
+    bool star_changed = s_star_step != step;
+    s_star_step = step;
     s_2d_blink = blink;
     s_gaze_x = gaze_x;
     s_gaze_y = gaze_y;
     if (on_external) {
         s_ext_dirty = true;
     } else {
-        mu_area_t avatar = mu_rect(174, 29, CP_UI_WIDTH - 174, CP_UI_HEIGHT - 29);
+        int left = star_changed && home ? 162 : 174;
+        mu_area_t avatar = mu_rect(left, 29, CP_UI_WIDTH - left, CP_UI_HEIGHT - 29);
         mu_obj_invalidate_area(&avatar);
     }
     mu_unlock();
@@ -1970,8 +2321,14 @@ void cp_ui_sync_hardware(const cp_ui_hardware_t *hardware) {
 
 void cp_ui_sync_wifi(const cp_ui_wifi_t *wifi) {
     if (s_screen && mu_lock(200)) {
+        bool preview_changed = s_wifi.radio_preview != wifi->radio_preview;
         s_wifi = *wifi;
-        s_ext_dirty = true;
+        if (preview_changed) {
+            /* A pass already below the radio card would finish with the previous choice. */
+            cp_ui_ext_refresh();
+        } else {
+            s_ext_dirty = true;
+        }
         mu_obj_invalidate(s_screen);
         mu_unlock();
     }
@@ -2007,8 +2364,8 @@ void cp_ui_sync_music(const cp_ui_music_t *music) {
         s_music = *music;
         if (setting || track_changed || shelf_status_changed) {
             mu_obj_invalidate(s_screen);
-        } else if (s_world.music_hud) {
-            mu_area_t hud = mu_rect(8, 14, 224, MUSIC_HUD_HEIGHT);
+        } else if (music_hud_visible()) {
+            mu_area_t hud = music_hud_area();
             mu_obj_invalidate_area(&hud);
         }
         mu_unlock();

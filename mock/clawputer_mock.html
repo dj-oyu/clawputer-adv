@@ -437,7 +437,7 @@
         <button class="keycap" onclick="dispatchKey('Tab')"><kbd>Tab</kbd> Signage (3D)</button>
         <button class="keycap" onclick="pokeAvatar()"><kbd>Space</kbd> Poke Avatar</button>
         <button class="keycap" onclick="runNoteCell(false)"><kbd>F5</kbd> Run</button>
-        <button class="keycap" onclick="runNoteCell(true)"><kbd>Shift+↵</kbd> Run+Next</button>
+        <button class="keycap" onclick="runNoteCell(true)"><kbd>⇧+↵</kbd> Run+Next</button>
         <button class="keycap" onclick="shareNoteToAI()"><kbd>Ctrl+A</kbd> Share→AI</button>
       </div>
     </div>
@@ -949,7 +949,7 @@
     const hwItems = [
       { title: 'HW MONITOR', desc: `PINS + ${activeProbeCount} ACTIVE PROBES`, action: () => enterScreen('hw') },
       { title: 'I2C BUS SCAN', desc: 'ONESHOT QUICKJS (0x3C,0x76)', action: () => runScenario('i2c') },
-      { title: 'GPIO1 PROBE', desc: hwProbes[0].active ? 'RUNNING (EVERY 5S)' : 'STOPPED · ENTER TO ARM', action: () => toggleProbe(0) },
+      { title: 'GPIO1 PROBE', desc: hwProbes[0].active ? 'RUNNING (EVERY 5S)' : 'STOPPED · ↩ TO ARM', action: () => toggleProbe(0) },
       { title: 'PIN GUARD TEST', desc: 'VERIFY LCD/SD PROTECTION', action: () => runScenario('guard') },
     ];
 
@@ -1106,6 +1106,7 @@
 
   // Run current code cell (advance=false for F5, advance=true for Shift+Enter)
   function runNoteCell(advance = false) {
+    if (emu.screen === 'note' && sendFirmwareKey(advance ? 'Shift+Enter' : 'F5')) return;
     if (os.screen !== 'note') return;
     const n = getActiveNote();
     os.noteCell = Math.max(0, Math.min(n.cells.length - 1, os.noteCell));
@@ -1367,15 +1368,22 @@
     }
   }
 
-  window.toggleExtLcd = () => {
-    os.extLcd = !os.extLcd;
+  function showExtLcd(on) {
+    os.extLcd = on;
     document.getElementById('mspShell').classList.toggle('hidden', !os.extLcd);
     document.getElementById('cableBridge').classList.toggle('hidden', !os.extLcd);
     document.getElementById('btnExtLcd').classList.toggle('active', os.extLcd);
     applyPhysicalScale();
     addLog('EXT', `MSP2807 (320x240) -> ${os.extLcd ? 'CONNECTED (Dual-Screen, exact mm ratio)' : 'DISCONNECTED (Single 240x135)'}`, os.extLcd ? 'log-ok' : 'log-sys');
-    emuSend('TOGGLE_EXT_LCD');
     updateDramUI();
+  }
+
+  window.toggleExtLcd = () => {
+    if (emu.connected) {
+      emuSend('TOGGLE_EXT_LCD');
+    } else {
+      showExtLcd(!os.extLcd);
+    }
   };
 
   function getActiveSession() {
@@ -1666,7 +1674,7 @@
     let avKb = os.screen === 'stage3d' ? 68 : 6;
     segs.push({ name: os.screen === 'stage3d' ? 'Avatar 3D' : 'Avatar 2D', kb: avKb, color: '#ff7eb6' });
 
-    let mp3Kb = (audio.playing && !os.musicYielded) ? 38 : 4;
+    let mp3Kb = (audio.playing && !os.musicYielded) ? 46 : 4;
     segs.push({ name: 'Audio MP3', kb: mp3Kb, color: '#5ef29d' });
 
     if (os.screen === 'epub') segs.push({ name: 'EPUB Buf', kb: 44, color: '#f7b731' });
@@ -1687,33 +1695,37 @@
     safety: true,
     fbMode: false,
     fbStrips: 0,
+    extFbStrips: 0,
+    screen: null,
+    wifiText: false,
+    endpointText: false,
   };
   const emuFbData = ctx.createImageData(W, H);
+  const emuExtFbData = mctx.createImageData(MW, MH);
 
-  function decodeRgb565Strip(x, y, w, h, b64) {
+  function decodeRgb565Strip(image, x, y, w, h, b64) {
     const bin = atob(b64);
-    const dst = emuFbData.data;
+    const dst = image.data;
     let p = 0;
     for (let row = 0; row < h; row++) {
       const dy = y + row;
-      if (dy < 0 || dy >= H) { p += w * 2; continue; }
+      if (dy < 0 || dy >= image.height) { p += w * 2; continue; }
       for (let col = 0; col < w; col++) {
         const dx = x + col;
         const lo = bin.charCodeAt(p++) & 0xff;
         const hi = bin.charCodeAt(p++) & 0xff;
-        if (dx < 0 || dx >= W) continue;
+        if (dx < 0 || dx >= image.width) continue;
         const rgb565 = (hi << 8) | lo;
         const r = ((rgb565 >> 11) & 0x1f) * 255 / 31;
         const g = ((rgb565 >> 5) & 0x3f) * 255 / 63;
         const b = (rgb565 & 0x1f) * 255 / 31;
-        const idx = (dy * W + dx) * 4;
+        const idx = (dy * image.width + dx) * 4;
         dst[idx] = r;
         dst[idx + 1] = g;
         dst[idx + 2] = b;
         dst[idx + 3] = 255;
       }
     }
-    emu.fbStrips++;
   }
 
   window.toggleMuFb = () => {
@@ -1722,13 +1734,31 @@
     if (emu.connected) {
       emuSend(emu.fbMode ? 'FB_ON' : 'FB_OFF');
     }
-    addLog('MU', `Live mu RGB565 FB -> ${emu.fbMode ? 'ON (240x135 from QEMU)' : 'OFF (JS Mock Canvas)'}`, 'log-sys');
+    addLog('MU', `Live mu RGB565 FB -> ${emu.fbMode ? 'ON (QEMU display feeds)' : 'OFF (JS Mock Canvas)'}`, 'log-sys');
   };
 
   function emuSend(cmd) {
     if (emu.connected && emu.ws && emu.ws.readyState === 1) {
       emu.ws.send(cmd);
     }
+  }
+
+  const firmwareKeys = new Map([
+    ['ArrowLeft', 'LEFT'], ['ArrowRight', 'RIGHT'], ['ArrowUp', 'UP'], ['ArrowDown', 'DOWN'],
+    ['Enter', 'ENTER'], ['Escape', 'BACK'], ['Tab', 'TAB'], ['Alt+m', 'MUSIC'], ['Alt+M', 'MUSIC'],
+    ['Backspace', 'ERASE'], [' ', 'CHAR 32'], ['n', 'CHAR 110'], ['N', 'CHAR 78'],
+    ['F5', 'RUN'], ['Ctrl+Enter', 'RUN'], ['Shift+Enter', 'RUNNEXT'],
+    ['Home', 'HOME'], ['End', 'END'], ['PageUp', 'JUMPUP'], ['PageDown', 'JUMPDN'],
+    ['Ctrl+ArrowUp', 'JUMPUP'], ['Ctrl+ArrowDown', 'JUMPDN'],
+    ['Ctrl+s', 'SAVE'],
+    ['Alt+j', 'IME'],
+  ]);
+
+  function sendFirmwareKey(key) {
+    const command = firmwareKeys.get(key);
+    if (!command || !emu.fbMode || !emu.connected) return false;
+    emuSend('KEY ' + command);
+    return true;
   }
 
   window.toggleEmuBridge = () => {
@@ -1751,23 +1781,52 @@
     emu.ws = ws;
     ws.onopen = () => {
       emu.connected = true;
+      emu.fbStrips = 0;
+      emu.extFbStrips = 0;
+      emuExtFbData.data.fill(0);
       btn.textContent = '⚡ Live: esp-emu';
       btn.classList.add('active');
       addLog('EMU', 'Connected to ESP32-S3 QEMU (cp_core live!)', 'log-ok');
       ws.send('STATE');
+      if (emu.fbMode) ws.send('FB_ON');
     };
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
-        if (msg.tag === 'uart') return;
+        if (msg.tag === 'uart' || msg.tag === 'HW_STATE' || msg.tag === 'NOTICE_STATE' ||
+            msg.tag === 'DISPLAY_STATE') return;
         if (msg.tag === 'fb') {
-          decodeRgb565Strip(msg.x, msg.y, msg.w, msg.h, msg.b64);
+          decodeRgb565Strip(emuFbData, msg.x, msg.y, msg.w, msg.h, msg.b64);
+          emu.fbStrips++;
+          return;
+        }
+        if (msg.tag === 'fb_ext') {
+          decodeRgb565Strip(emuExtFbData, msg.x, msg.y, msg.w, msg.h, msg.b64);
+          emu.extFbStrips++;
+          return;
+        }
+        if (msg.tag === 'WATCH_NOTIFY') {
+          addLog('QJS', msg.message, 'log-ok');
+          return;
+        }
+        if (msg.tag === 'WATCH_DONE') {
+          addLog('QJS', `Watch (${msg.elapsed_ms}ms): ${msg.output}`, msg.ok ? 'log-ok' : 'log-err');
           return;
         }
         emu.heapFree = msg.heap_free;
         emu.heapLargest = msg.heap_largest;
         emu.modelDramKb = msg.model_dram_kb;
         emu.safety = msg.safety;
+        if (typeof msg.ext_lcd === 'boolean' && msg.ext_lcd !== os.extLcd) {
+          if (!msg.ext_lcd) {
+            emu.extFbStrips = 0;
+            emuExtFbData.data.fill(0);
+          }
+          showExtLcd(msg.ext_lcd);
+        }
+        if (typeof msg.screen === 'string') emu.screen = msg.screen;
+        if (typeof msg.wifi_text === 'boolean') emu.wifiText = msg.wifi_text;
+        if (typeof msg.endpoint_text === 'boolean') emu.endpointText = msg.endpoint_text;
         if (msg.tag === 'NOTE_EVAL') {
           const n = getActiveNote();
           if (n && msg.cell >= 0 && msg.cell < n.cells.length) {
@@ -1795,6 +1854,7 @@
     ws.onclose = () => {
       emu.connected = false;
       emu.ws = null;
+      emu.screen = null;
       btn.textContent = '⚡ Connect esp-emu';
       btn.classList.remove('active');
       updateDramUI();
@@ -2043,6 +2103,7 @@
   };
 
   window.dispatchKey = (key) => {
+    if (sendFirmwareKey(key)) return;
     if (key === 'Alt+m' || key === 'Alt+M') { toggleMusicHud(); return; }
     if (key === 'Tab') {
       enterScreen(os.screen === 'stage3d' ? 'home' : 'stage3d');
@@ -2294,8 +2355,50 @@
   };
 
   window.addEventListener('keydown', (e) => {
+    const agentInputFocused = document.activeElement === document.getElementById('agentInput');
+    const musicShortcut = e.altKey && e.key.toLowerCase() === 'm';
+    if (e.altKey && e.key.toLowerCase() === 'l') {
+      e.preventDefault();
+      window.toggleExtLcd();
+      return;
+    }
+    if (emu.fbMode && emu.connected && (emu.wifiText || emu.endpointText) && !agentInputFocused &&
+        !e.ctrlKey && !e.altKey && !e.metaKey && /^[\x20-\x7e]$/.test(e.key)) {
+      emuSend('KEY CHAR ' + e.key.charCodeAt(0));
+      e.preventDefault();
+      return;
+    }
+    const noteKey = e.key === 'n' || e.key === 'N';
+    if (emu.connected && emu.fbMode && emu.screen === 'note' && !agentInputFocused &&
+        e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'j') {
+      if (!e.repeat && sendFirmwareKey('Alt+j')) e.preventDefault();
+      return;
+    }
+    if (emu.connected && emu.fbMode && emu.screen === 'note' &&
+        !agentInputFocused && !e.altKey && !e.metaKey) {
+      if (!e.ctrlKey && /^[\x20-\x7e]$/.test(e.key)) {
+        emuSend('KEY CHAR ' + e.key.charCodeAt(0));
+        e.preventDefault();
+        return;
+      }
+      const run = e.key === 'F5' ? 'F5' : e.key === 'Enter' && e.ctrlKey ? 'Ctrl+Enter'
+        : e.key === 'Enter' && e.shiftKey ? 'Shift+Enter'
+        : e.ctrlKey && e.key.toLowerCase() === 's' ? 'Ctrl+s'
+        : e.ctrlKey && ['ArrowUp', 'ArrowDown'].includes(e.key) ? 'Ctrl+' + e.key : null;
+      if (run && sendFirmwareKey(run)) {
+        e.preventDefault();
+        return;
+      }
+    }
+    if (musicShortcut || (e.key !== 'F5' && !agentInputFocused && !e.ctrlKey && !e.altKey && !e.metaKey &&
+        (!e.shiftKey || noteKey))) {
+      if (sendFirmwareKey(musicShortcut ? 'Alt+m' : e.key)) {
+        e.preventDefault();
+        return;
+      }
+    }
     // Global OS shortcut (Opt+M on Cardputer ADV -> Alt+M on desktop): never collides with text input!
-    if (e.altKey && e.key.toLowerCase() === 'm') {
+    if (musicShortcut) {
       e.preventDefault();
       toggleMusicHud();
       return;
@@ -2310,15 +2413,21 @@
       }
       return;
     }
-    if (document.activeElement === document.getElementById('agentInput')) {
+    if (agentInputFocused) {
       if (e.key === 'Enter') { submitAgentPrompt(); e.preventDefault(); }
       if (e.key === 'Escape') { document.getElementById('agentInput').blur(); }
       return;
     }
     if (os.screen === 'note') {
-      if (e.key === 'Escape' || (e.ctrlKey && e.key.toLowerCase() === 's')) {
+      if (e.key === 'Escape') {
         e.preventDefault();
         dispatchKey('Escape');
+        return;
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        getActiveNote().updated = 'just now';
+        avatarSay('メモを保存したよ！', 2.6, 'ok');
         return;
       }
       if (e.key === 'F5' || (e.ctrlKey && e.key === 'Enter')) {
@@ -2986,7 +3095,7 @@
 
     ctx.font = '6.5px Consolas, monospace';
     ctx.fillStyle = 'rgba(210,225,255,0.55)';
-    ctx.fillText('Enter:Save  Esc:Cancel', 8, H - 5);
+    ctx.fillText('↵:Save  Esc:Cancel', 8, H - 5);
   }
 
   function drawHomeXMB() {
@@ -3104,7 +3213,7 @@
 
     ctx.font = '6.5px Consolas, monospace';
     ctx.fillStyle = 'rgba(210,225,255,0.5)';
-    ctx.fillText('Enter:Save  Esc:Cancel', 8, H - 5);
+    ctx.fillText('↵:Save  Esc:Cancel', 8, H - 5);
   }
 
   function drawFolderDrilldown(cur) {
@@ -3293,7 +3402,7 @@
 
       ctx.font = '6.5px Consolas, monospace';
       ctx.fillStyle = 'rgba(155,175,210,0.65)';
-      ctx.fillText('F5:Run  Shift+↵:Next  ^A:→AI', 6, H - 3.5);
+      ctx.fillText('F5:Run  ⇧+↵:Next  ^A:→AI', 6, H - 3.5);
       drawAvatar2D(0.62);
       return;
     }
@@ -3360,7 +3469,7 @@
     drawAvatar2D(0.62);
     ctx.font = '6.5px Consolas, monospace';
     ctx.fillStyle = 'rgba(155,175,210,0.65)';
-    ctx.fillText('F5:Run  Shift+↵:Next  ^A:→AI', 6, H - 3.5);
+    ctx.fillText('F5:Run  ⇧+↵:Next  ^A:→AI', 6, H - 3.5);
   }
 
   function drawStage3DOverlay() {
@@ -3608,9 +3717,10 @@
   function drawMusicOverlay() {
     const targetY = os.musicHud ? 14 : -38;
     os.musicHudY += (targetY - os.musicHudY) * 0.22;
-    if (os.musicHudY < -34) return;
+    const editing = os.screen === 'home' && textPrompt.active;
+    if (editing ? !os.musicHud : os.musicHudY < -34) return;
 
-    const y = os.musicHudY;
+    const y = editing ? 84 : os.musicHudY;
     ctx.save();
     ctx.fillStyle = 'rgba(14, 18, 32, 0.92)';
     roundRect(8, y, W - 16, 30, 6);
@@ -4259,8 +4369,15 @@
     ctx.clearRect(0, 0, W, H);
 
     if (emu.fbMode && emu.connected && emu.fbStrips > 0) {
+      c3.classList.remove('visible');
       ctx.putImageData(emuFbData, 0, 0);
-      if (os.extLcd) drawMspDisplay(t);
+      if (os.extLcd) {
+        if (emu.extFbStrips > 0) {
+          mctx.putImageData(emuExtFbData, 0, 0);
+        } else {
+          mctx.clearRect(0, 0, MW, MH);
+        }
+      }
       requestAnimationFrame(frame);
       return;
     }

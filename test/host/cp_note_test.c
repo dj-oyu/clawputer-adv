@@ -43,7 +43,9 @@ static void test_starter_replay_and_f5_vs_shift_enter(void) {
     CHECK(note.cells[2].has_output && !note.cells[2].output_is_error,
           "immutable => output recorded");
     CHECK(strcmp(note.cells[2].output, "1.65V") == 0, "cell 2 computed 1.65V from cell 1 vref");
-    CHECK(note.cursor == 2, "F5 keeps cursor on cell 2");
+    CHECK(note.cursor == 2 && w.note_cursor == 2, "F5 keeps both cursors on cell 2");
+    CHECK(cp_note_move_cursor(&note, &w, -1), "move up after running a non-current cell");
+    CHECK(note.cursor == 1 && w.note_cursor == 1, "cell selection stays in sync");
     CHECK(w.qjs == CP_QJS_NONE, "VM freed (0KB idle)");
 
     /* Shift+Enter on last cell evaluates AND appends a new blank cell */
@@ -133,12 +135,88 @@ static void test_serialize_and_file_persistence_utf8(void) {
     CHECK(cp_safety_ok(&w2), "safety holds after load");
 }
 
+static void test_caret_preserves_utf8_lines_and_output(void) {
+    cp_world_t w;
+    cp_note_t note;
+    cp_init(&w);
+    cp_note_init(&note);
+    CHECK(cp_apply(&w, (cp_event_t){CP_EV_OPEN_NOTE, 0, 0}), "open notebook");
+    CHECK(cp_note_set_cell(&note, 0,
+                           "\xE6\x97\xA5"
+                           "A"),
+          "load UTF-8 followed by ASCII");
+    CHECK(cp_note_move_caret(&note, &w, -1, 0) && note.caret == 3, "move before A");
+    CHECK(cp_note_insert_at_caret(&note, "\xE6\x9C\xAC", 3), "insert UTF-8 within a line");
+    CHECK(cp_note_erase_at_caret(&note), "erase a whole UTF-8 character");
+    CHECK(strcmp(note.cells[0].source, "\xE6\x97\xA5"
+                                       "A") == 0,
+          "original UTF-8 preserved");
+    CHECK(cp_note_insert_at_caret(&note, "\n", 1), "split the line");
+    CHECK(cp_note_move_caret(&note, &w, 0, -1) && note.caret == 0, "up keeps a character column");
+    CHECK(cp_note_move_caret(&note, &w, 0, 1) && note.caret == 4, "down lands after newline");
+    CHECK(cp_note_erase_at_caret(&note), "join both lines again");
+    CHECK(strcmp(note.cells[0].source, "\xE6\x97\xA5"
+                                       "A") == 0,
+          "joined source");
+
+    CHECK(cp_note_move_cursor(&note, &w, 1), "select code cell");
+    CHECK(cp_note_set_cell(&note, 1, "= 1 + 2"), "prepare code source");
+    CHECK(cp_note_eval_cell(&note, &w, 1, false, NULL, NULL), "run unedited code");
+    CHECK(cp_note_erase_at_caret(&note) && cp_note_insert_at_caret(&note, "4", 1), "edit source");
+    CHECK(note.cells[1].output_stale && strcmp(note.cells[1].output, "3") == 0,
+          "editing marks the old result without replacing it");
+    char serialized[1024];
+    size_t size = cp_note_serialize(&note, serialized, sizeof(serialized));
+    CHECK(cp_note_deserialize(&note, &w, serialized, size), "reload edited note");
+    CHECK(note.cells[1].output_stale && strcmp(note.cells[1].output, "3") == 0,
+          "the prior result is still marked after reopening");
+    CHECK(cp_note_eval_cell(&note, &w, 1, false, NULL, NULL), "run edited code");
+    CHECK(!note.cells[1].output_stale && strcmp(note.cells[1].output, "5") == 0,
+          "only execution updates output and clears its previous-result label");
+}
+
+static void test_full_notebook_survives_replace_failure(void) {
+    const char *path = "cp-note-full-test.cpnote";
+    cp_note_t note;
+    cp_note_t loaded;
+    cp_note_init(&note);
+    note.count = CP_NOTE_MAX_CELLS;
+    note.cursor = CP_NOTE_MAX_CELLS - 1;
+    for (int i = 0; i < note.count; i++) {
+        cp_note_cell_t *cell = &note.cells[i];
+        memset(cell->source, '\\', sizeof(cell->source) - 1);
+        cell->source[sizeof(cell->source) - 1] = '\0';
+        memset(cell->output, '\n', sizeof(cell->output) - 1);
+        cell->output[sizeof(cell->output) - 1] = '\0';
+        cell->has_output = true;
+        cell->output_stale = true;
+    }
+    CHECK(cp_note_save_file(&note, path), "save a maximally escaped notebook across all cells");
+    note.cells[0].source[0] = '#';
+    CHECK(cp_note_save_file(&note, path), "replace an existing notebook");
+    int count = note.count;
+    note.count = 0;
+    CHECK(!cp_note_save_file(&note, path), "refuse an invalid replacement");
+    note.count = count;
+    CHECK(cp_note_load_file(&loaded, NULL, path), "load the previous complete notebook");
+    remove(path);
+    CHECK(loaded.count == note.count && loaded.cursor == note.cursor, "last cell survived");
+    for (int i = 0; i < note.count; i++) {
+        CHECK(strcmp(loaded.cells[i].source, note.cells[i].source) == 0, "source roundtripped");
+        CHECK(strcmp(loaded.cells[i].output, note.cells[i].output) == 0, "result roundtripped");
+        CHECK(loaded.cells[i].output_stale, "previous-result flag roundtripped");
+    }
+    CHECK(!loaded.dirty && !loaded.save_failed, "reopened notebook starts saved");
+}
+
 int main(void) {
     printf("cp_note host tests (cell notebook + Option A replay):\n");
     RUN_TEST(test_starter_replay_and_f5_vs_shift_enter);
     RUN_TEST(test_edit_code_cell_and_exception_output);
     RUN_TEST(test_export_text_includes_immutable_outputs);
     RUN_TEST(test_serialize_and_file_persistence_utf8);
+    RUN_TEST(test_caret_preserves_utf8_lines_and_output);
+    RUN_TEST(test_full_notebook_survives_replace_failure);
     printf("\nSummary: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

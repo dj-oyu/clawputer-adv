@@ -7,11 +7,14 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
+import { createEvalUart } from './eval_uart.mjs';
 
 const [qemuExe, flashBin, logDir, portArg] = process.argv.slice(2);
 const port = Number(portArg || 18766);
+const maxBodyBytes = 32 * 1024;
+const maxCodeBytes = 4095; // main.c reserves one byte for the UTF-8 source terminator.
 
-if (!qemuExe || !flashBin || !logDir) {
+if (!qemuExe || !flashBin || !logDir || !Number.isInteger(port) || port < 0 || port > 65535) {
   console.error('Usage: node eval_server.mjs <qemu.exe> <qemu_flash.bin> <log_dir> [port]');
   process.exit(1);
 }
@@ -55,102 +58,109 @@ const qemu = spawn(
     '-global', 'driver=timer.esp32s3.timg,property=wdt_disable,value=true',
     '-serial', `tcp:127.0.0.1:${serialPort},server=on,wait=on`,
   ],
-  { stdio: ['ignore', 'ignore', 'pipe'], env: qemuEnv }
+  { stdio: ['ignore', 'ignore', 'inherit'], env: qemuEnv }
 );
+qemu.on('error', (error) => {
+  console.error(`[eval_server] Cannot start QEMU: ${error.message}`);
+  process.exit(1);
+});
 qemu.on('exit', (code) => {
   console.log(`[eval_server] QEMU exited (${code})`);
-  process.exit(code ?? 0);
+  process.exit(code ?? 1);
 });
+process.on('exit', () => qemu.kill());
 
-const uart = await connectTcpWithRetry(serialPort);
-let lineBuf = '';
-let pendingResolve = null;
-
-function waitForCpJson(timeoutMs = 5000) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      pendingResolve = null;
-      reject(new Error('QEMU UART timeout'));
-    }, timeoutMs);
-    pendingResolve = (obj) => {
-      clearTimeout(timer);
-      pendingResolve = null;
-      resolve(obj);
-    };
-  });
-}
-
-uart.on('data', (chunk) => {
-  lineBuf += chunk.toString('utf8');
-  let nl;
-  while ((nl = lineBuf.indexOf('\n')) >= 0) {
-    const line = lineBuf.slice(0, nl).replace(/\r$/, '');
-    lineBuf = lineBuf.slice(nl + 1);
-    if (line.startsWith('CPJSON:') && pendingResolve) {
-      try {
-        pendingResolve(JSON.parse(line.slice(7)));
-      } catch (_) {}
-    }
-  }
-});
-
-// Wait for boot ready
-const ready = await waitForCpJson(8000);
+const uart = createEvalUart(await connectTcpWithRetry(serialPort));
+const ready = await uart.boot;
 console.log(`[eval_server] QEMU ready: free=${ready.heap_free} safety=${ready.safety}`);
 
-// Serialized request queue (1 QEMU instance)
-let queue = Promise.resolve();
-function runOnQemu(code, runId) {
-  const job = queue.then(async () => {
-    const b64 = Buffer.from(code, 'utf8').toString('base64');
-    const p = waitForCpJson(6000);
-    uart.write(`EVAL_B64 ${b64}\n`);
-    const res = await p;
-    const rec = {
-      ts: new Date().toISOString(),
-      run: runId || 'default',
-      code,
-      ok: !!res.ok,
-      output: res.output ?? '',
-      stdout: res.stdout ?? '',
-      elapsed_ms: res.elapsed_ms ?? 0,
-      qjs_mem: res.qjs_mem ?? 0,
-      heap_free: res.heap_free ?? 0,
-      pin_blocked: res.pin_blocked ?? 0,
-      safety: !!res.safety,
-    };
-    const logFile = path.join(logDir, `${(runId || 'default').replace(/[^A-Za-z0-9_-]/g, '_')}.jsonl`);
-    fs.appendFileSync(logFile, JSON.stringify(rec) + '\n', 'utf8');
-    return rec;
-  });
-  queue = job.catch(() => {});
-  return job;
+async function runOnQemu(code, run) {
+  const res = await uart.run(code);
+  const rec = {
+    ts: new Date().toISOString(),
+    run,
+    code,
+    ok: !!res.ok,
+    output: res.output ?? '',
+    stdout: res.stdout ?? '',
+    elapsed_ms: res.elapsed_ms ?? 0,
+    qjs_mem: res.qjs_mem ?? 0,
+    qjs_backing_peak: res.qjs_backing_peak ?? 0,
+    qjs_backing_retained: res.qjs_backing_retained ?? 0,
+    heap_free: res.heap_free ?? 0,
+    heap_largest: res.heap_largest ?? 0,
+    pin_blocked: res.pin_blocked ?? 0,
+    safety: !!res.safety,
+  };
+  const logFile = path.join(logDir, `${run.replace(/[^A-Za-z0-9_-]/g, '_')}.jsonl`);
+  fs.appendFileSync(logFile, JSON.stringify(rec) + '\n', 'utf8');
+  return rec;
+}
+
+function json(res, status, payload) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(payload));
+}
+
+function readPayload(body, contentType) {
+  const jsonRequest = contentType?.split(';', 1)[0].trim().toLowerCase() === 'application/json';
+  let parsed;
+  if (jsonRequest || body.trimStart().startsWith('{')) {
+    try {
+      parsed = JSON.parse(body);
+    } catch (err) {
+      if (jsonRequest) throw err;
+    }
+  }
+  if (!jsonRequest && !(parsed && typeof parsed === 'object' && ('code' in parsed || 'run' in parsed))) {
+    return { code: body, run: 'default' };
+  }
+  if (typeof parsed?.code !== 'string' || (parsed.run != null && typeof parsed.run !== 'string')) {
+    throw new TypeError('Expected a JSON object with a string code and optional string run');
+  }
+  return { code: parsed.code, run: parsed.run || 'default' };
 }
 
 const server = http.createServer((req, res) => {
   if (req.method === 'GET' && req.url === '/health') {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true }));
+    json(res, uart.ready ? 200 : 503, { ok: uart.ready });
     return;
   }
-  if (req.method === 'POST' && req.url.startsWith('/eval')) {
-    let body = '';
-    req.on('data', (c) => { body += c.toString('utf8'); });
+  if (req.method === 'POST' && req.url.split('?', 1)[0] === '/eval') {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      if (size > maxBodyBytes) return;
+      size += chunk.length;
+      if (size <= maxBodyBytes) chunks.push(chunk);
+      else {
+        chunks.length = 0;
+        json(res, 413, { ok: false, output: `Request exceeds ${maxBodyBytes} bytes` });
+      }
+    });
+    req.on('error', () => res.destroy());
     req.on('end', async () => {
+      if (size > maxBodyBytes) return;
+      let payload;
       try {
-        let code = body;
-        let runId = 'default';
-        if (body.trim().startsWith('{')) {
-          const parsed = JSON.parse(body);
-          code = String(parsed.code ?? '');
-          runId = String(parsed.run ?? 'default');
-        }
-        const result = await runOnQemu(code, runId);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(result));
+        payload = readPayload(Buffer.concat(chunks).toString('utf8'), req.headers['content-type']);
+      } catch (error) {
+        json(res, 400, { ok: false, output: error.message });
+        return;
+      }
+      if (Buffer.byteLength(payload.code) > maxCodeBytes) {
+        json(res, 413, { ok: false, output: `JS source exceeds ${maxCodeBytes} UTF-8 bytes` });
+        return;
+      }
+      if (payload.code.includes('\0')) {
+        json(res, 400, { ok: false, output: 'JS source contains a NUL byte' });
+        return;
+      }
+      try {
+        json(res, 200, await runOnQemu(payload.code, payload.run));
       } catch (err) {
-        res.writeHead(500, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: false, output: String(err.message || err) }));
+        const status = err.code === 'timeout' ? 504 : err.code === 'disconnected' ? 503 : 500;
+        json(res, status, { ok: false, output: String(err.message || err) });
       }
     });
     return;
@@ -160,8 +170,8 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(port, '0.0.0.0', () => {
-  console.log(`[eval_server] Listening on http://0.0.0.0:${port}/eval`);
+  console.log(`[eval_server] Listening on http://0.0.0.0:${server.address().port}/eval`);
 });
 
-process.on('SIGINT', () => { qemu.kill(); process.exit(0); });
-process.on('SIGTERM', () => { qemu.kill(); process.exit(0); });
+process.on('SIGINT', () => process.exit(0));
+process.on('SIGTERM', () => process.exit(0));

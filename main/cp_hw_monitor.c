@@ -19,10 +19,8 @@
 static cp_ui_hardware_t view;
 static uint64_t due[CP_HW_PROBE_COUNT];
 static cp_qjs_result_t run_result;
-static bool adc_continuous;
 
 void cp_hw_reset(void) {
-    adc_continuous = false;
     view = (cp_ui_hardware_t){.probes = {
                                   [CP_HW_ADC] = {.interval_s = 5},
                                   [CP_HW_I2C] = {.active = true, .interval_s = 10},
@@ -44,7 +42,7 @@ bool cp_hw_toggle(cp_world_t *world, unsigned probe, uint64_t now) {
     }
     view.probes[probe].active = active;
     if (probe == CP_HW_ADC) {
-        adc_continuous = false;
+        view.adc_status = CP_HW_ADC_WAITING;
     }
     due[probe] = now;
     static const char *const names[] = {"GPIO1 PROBE", "I2C PROBE", "GPIO2 PROBE"};
@@ -67,7 +65,7 @@ void cp_hw_legacy_disabled(const cp_world_t *world) {
         if (view.probes[i].active) {
             view.probes[i].active = false;
             if (i == CP_HW_ADC) {
-                adc_continuous = false;
+                view.adc_status = CP_HW_ADC_WAITING;
             }
             cp_ui_sync_hardware(&view);
             return;
@@ -250,19 +248,20 @@ static void record_adc(bool ok, uint64_t now, const cp_ui_probe_t *probe) {
     char *end;
     unsigned long mv = strtoul(probe->result, &end, 10);
     if (!ok || end == probe->result || strcmp(end, " MV") != 0 || mv > UINT16_MAX) {
-        adc_continuous = false;
+        view.adc_status = CP_HW_ADC_ERROR;
         return;
     }
     unsigned previous = (view.adc_next + CP_HW_ADC_HISTORY - 1) % CP_HW_ADC_HISTORY;
     uint32_t elapsed = (uint32_t)now - view.adc_history[previous].time_ms;
-    bool joins_previous = adc_continuous && elapsed <= (unsigned)probe->interval_s * 1500u;
+    bool joins_previous =
+        view.adc_status == CP_HW_ADC_CURRENT && elapsed <= (unsigned)probe->interval_s * 1500u;
     view.adc_history[view.adc_next] =
         (cp_ui_adc_sample_t){(uint32_t)now, (uint16_t)mv, joins_previous};
     view.adc_next = (view.adc_next + 1u) % CP_HW_ADC_HISTORY;
     if (view.adc_count < CP_HW_ADC_HISTORY) {
         view.adc_count++;
     }
-    adc_continuous = true;
+    view.adc_status = CP_HW_ADC_CURRENT;
 }
 
 void cp_hw_poll(cp_world_t *world, uint64_t now) {
@@ -281,7 +280,7 @@ void cp_hw_poll(cp_world_t *world, uint64_t now) {
         }
         if (!cp_pin_allowed(world->guard, CP_PIN_EXT, CP_PIN_OP_READ)) {
             if (i == CP_HW_ADC) {
-                adc_continuous = false;
+                view.adc_status = CP_HW_ADC_WAITING;
             }
             if (strcmp(probe->result, "BLOCKED") != 0) {
                 cp_ui_notify(CP_NOTIFY_WARN, "PROBE BLOCKED BY GPIO GUARD");

@@ -32,6 +32,8 @@ typedef struct {
     int last_set_val;
     int get_val;
     uint64_t fake_ms;
+    unsigned notifications;
+    char message[CP_QJS_MAX_NOTIFY_BYTES + 1u];
 } mock_hw_t;
 
 static int mock_gpio_get(int pin, void *user) {
@@ -61,6 +63,72 @@ static uint64_t mock_now_ms_virtual(void *user) {
 static void mock_sleep_ms_virtual(uint32_t ms, void *user) {
     mock_hw_t *hw = (mock_hw_t *)user;
     hw->fake_ms += ms;
+}
+
+static bool mock_notify(const char *message, void *user) {
+    mock_hw_t *hw = user;
+    ++hw->notifications;
+    snprintf(hw->message, sizeof(hw->message), "%s", message);
+    return true;
+}
+
+static void test_watch_yields_notifies_and_releases_its_vm(void) {
+    cp_world_t w;
+    cp_init(&w);
+    mock_hw_t hw = {0};
+    cp_qjs_opts_t opts = {
+        .now_ms = mock_now_ms_virtual,
+        .notify = mock_notify,
+        .timeout_ms = 5000u,
+        .user = &hw,
+    };
+    cp_qjs_result_t result;
+    cp_qjs_watch_t *watch = cp_qjs_watch_start(
+        &w, "(async () => { await sleep(2400); return esp.notify('edge'); })()", &opts, &result);
+    CHECK(watch && w.qjs == CP_QJS_PROBE, "watch reserves the shared QuickJS slot");
+    CHECK(cp_qjs_watch_poll(&watch) == 2400u && hw.fake_ms == 0u,
+          "poll returns the timer deadline without sleeping");
+    CHECK(cp_apply(&w, (cp_event_t){CP_EV_OPEN_NOTE, 0, 0}), "world can advance during a watch");
+    cp_qjs_result_t denied;
+    CHECK(!cp_qjs_eval(&w, CP_QJS_NOTE, "1", NULL, &denied) && denied.rejected_by_core,
+          "foreground eval cannot claim the slot during a watch");
+    hw.fake_ms = 2400u;
+    cp_qjs_watch_poll(&watch);
+    CHECK(!watch && w.qjs == CP_QJS_NONE && result.ok, "settled watch releases the slot");
+    CHECK(hw.notifications == 1u && strcmp(hw.message, "edge") == 0,
+          "notification is delivered before the watch finishes");
+    CHECK(strcmp(result.value, "true") == 0, "JS sees whether notification was delivered");
+    CHECK(result.backing_peak_bytes > 0u && result.backing_retained_bytes == 0u,
+          "settled watch releases every measured backing allocation");
+}
+
+static void test_watch_stop_and_deadline_discard_pending_timers(void) {
+    cp_world_t w;
+    cp_init(&w);
+    mock_hw_t hw = {0};
+    cp_qjs_opts_t opts = {
+        .now_ms = mock_now_ms_virtual,
+        .notify = mock_notify,
+        .timeout_ms = 100u,
+        .user = &hw,
+    };
+    const char *code = "setInterval(() => esp.notify('tick'), 95)";
+    cp_qjs_result_t result;
+    cp_qjs_watch_t *watch = cp_qjs_watch_start(&w, code, &opts, &result);
+    CHECK(watch && cp_qjs_watch_poll(&watch) == 95u, "interval is waiting");
+    cp_qjs_watch_stop(&watch);
+    CHECK(!watch && !result.ok && strstr(result.error, "CancelledError"),
+          "stop reports cancellation and frees the runtime");
+    CHECK(result.backing_peak_bytes > 0u && result.backing_retained_bytes == 0u,
+          "cancelled watch releases every measured backing allocation");
+    watch = cp_qjs_watch_start(&w, code, &opts, &result);
+    CHECK(watch, "a stopped watch can be followed by another watch");
+    hw.fake_ms = 100u;
+    cp_qjs_watch_poll(&watch);
+    CHECK(!watch && result.timed_out && w.qjs == CP_QJS_NONE, "deadline closes the watch");
+    CHECK(result.backing_peak_bytes > 0u && result.backing_retained_bytes == 0u,
+          "timed-out watch releases every measured backing allocation");
+    CHECK(hw.notifications == 0u, "neither cancelled nor expired timers are dispatched");
 }
 
 static void test_basic_eval_and_zero_resident(void) {
@@ -132,7 +200,7 @@ static void test_gpio_config_get_set_and_guard_policies(void) {
     cp_init(&w);
     CHECK(cp_apply(&w, (cp_event_t){CP_EV_ZCLAW_START_TLS, 0, 0}), "start zclaw tls");
 
-    mock_hw_t hw = {-1, -1, 0, 0};
+    mock_hw_t hw = {.last_set_pin = -1, .last_set_val = -1};
     cp_qjs_opts_t opts = {0};
     opts.gpio_get = mock_gpio_get;
     opts.gpio_set = mock_gpio_set;
@@ -150,6 +218,29 @@ static void test_gpio_config_get_set_and_guard_policies(void) {
     ok = cp_qjs_eval(&w, CP_QJS_AGENT, "gpio.set(37, 1)", &opts, &r);
     CHECK(!ok && strstr(r.error, "EACCES") != NULL, "internal LCD pin 37 set blocked");
     CHECK(w.pin_blocked_count == 1 && hw.last_set_pin == 1, "hardware hook not called for pin 37");
+
+    ok = cp_qjs_eval(
+        &w, CP_QJS_AGENT,
+        "[gpio.isReserved(19), gpio.isReserved(20), esp.pins().reserved.usb.join('/')].join(',')",
+        &opts, &r);
+    CHECK(ok && strcmp(r.value, "true,true,19/20") == 0, "USB pin protection is reported");
+    ok = cp_qjs_eval(&w, CP_QJS_AGENT, "gpio.set(19, 1)", &opts, &r);
+    CHECK(!ok && strstr(r.error, "EACCES") != NULL && hw.last_set_pin == 1,
+          "USB data pin remains protected under EXT_ONLY");
+
+    cp_qjs_reserve_ext_lcd_pins(true);
+    ok =
+        cp_qjs_eval(&w, CP_QJS_AGENT,
+                    "const p = esp.pins();"
+                    "[p.reserved.ext_lcd.join('/'),p.ext.includes(5),gpio.isReserved(6)].join(',')",
+                    &opts, &r);
+    bool metadata_matches = ok && strcmp(r.value, "3/5/6,false,true") == 0;
+    ok = cp_qjs_eval(&w, CP_QJS_AGENT, "gpio.set(5, 1)", &opts, &r);
+    cp_qjs_reserve_ext_lcd_pins(false);
+    CHECK(metadata_matches, "LCD lease is reflected in QuickJS pin lists");
+    CHECK(!ok && strstr(r.error, "EACCES") != NULL && hw.last_set_pin == 1,
+          "leased LCD chip select is protected");
+    CHECK(!cp_qjs_is_internal_pin(5), "an unleased EXT pin is available");
 
     /* READ_ONLY allows gpio.get + adc.readMv, blocks gpio.config / gpio.set */
     CHECK(cp_apply(&w, (cp_event_t){CP_EV_SET_GUARD, (int)CP_GUARD_READ_ONLY, 0}), "set READ_ONLY");
@@ -171,7 +262,7 @@ static void test_ledc_multichannel_fade_and_wait_edge(void) {
     cp_init(&w);
     CHECK(cp_apply(&w, (cp_event_t){CP_EV_OPEN_NOTE, 0, 0}), "enter note screen");
 
-    mock_hw_t hw = {-1, -1, 0, 1000};
+    mock_hw_t hw = {.last_set_pin = -1, .last_set_val = -1, .fake_ms = 1000u};
     cp_qjs_opts_t opts = {0};
     opts.now_ms = mock_now_ms_virtual;
     opts.sleep_ms = mock_sleep_ms_virtual;
@@ -238,11 +329,38 @@ static void test_i2c_master_bus_and_guard(void) {
     CHECK(cp_safety_ok(&w), "safety holds");
 }
 
+static int mock_i2c_diagnostic(uint8_t address, void *user) {
+    unsigned *calls = user;
+    (*calls)++;
+    return address == 0x3c ? 1 : address == 0x76 ? 0 : -1;
+}
+
+static void test_i2c_diagnostic_binding(void) {
+    cp_world_t w;
+    cp_init(&w);
+    cp_qjs_result_t r;
+    unsigned calls = 0;
+    const cp_qjs_opts_t opts = {.i2c_diagnostic = mock_i2c_diagnostic, .user = &calls};
+    CHECK(cp_apply(&w, (cp_event_t){CP_EV_OPEN_NOTE, 0, 0}), "enter note screen");
+    bool ok = cp_qjs_eval(&w, CP_QJS_NOTE, "typeof i2c.probeAddress", &opts, &r);
+    CHECK(ok && strcmp(r.value, "undefined") == 0 && calls == 0,
+          "notes have no diagnostic binding");
+    CHECK(cp_apply(&w, (cp_event_t){CP_EV_GO_BACK, 0, 0}), "back to home");
+
+    const char *probe = "[0x3c, 0x76, 0x55].map(a => i2c.probeAddress(a)).join(',')";
+    ok = cp_qjs_eval(&w, CP_QJS_DIAGNOSTIC, probe, &opts, &r);
+    CHECK(ok && strcmp(r.value, "1,0,-1") == 0 && calls == 3, "ACK, NACK and bus error distinct");
+    CHECK(cp_apply(&w, (cp_event_t){CP_EV_SET_GUARD, CP_GUARD_LOCKED, 0}), "lock GPIO guard");
+    ok = cp_qjs_eval(&w, CP_QJS_DIAGNOSTIC, probe, &opts, &r);
+    CHECK(!ok && strstr(r.error, "EACCES") && calls == 3, "locked diagnostic cannot touch the bus");
+    CHECK(w.qjs == CP_QJS_NONE && cp_safety_ok(&w), "VM freed and safe");
+}
+
 static void test_timeout_and_memory_limit(void) {
     cp_world_t w;
     cp_init(&w);
 
-    mock_hw_t hw = {-1, -1, 0, 1000};
+    mock_hw_t hw = {.last_set_pin = -1, .last_set_val = -1, .fake_ms = 1000u};
     cp_qjs_opts_t opts = {0};
     opts.timeout_ms = 200u;
     opts.now_ms = mock_now_ms_ticking;
@@ -257,7 +375,29 @@ static void test_timeout_and_memory_limit(void) {
     mem_opts.mem_limit_bytes = CP_QJS_DEFAULT_MEM_LIMIT_BYTES;
     ok = cp_qjs_eval(&w, CP_QJS_NOTE, "new Uint8Array(512 * 1024)", &mem_opts, &r);
     CHECK(!ok && !r.ok, "runaway allocation fails under memory limit");
+    CHECK(r.backing_peak_bytes > 0u && r.backing_retained_bytes == 0u,
+          "allocation failure releases every measured backing allocation");
     CHECK(w.qjs == CP_QJS_NONE && cp_safety_ok(&w), "VM freed and safe");
+}
+
+static void test_sandbox_init_is_atomic(void) {
+    cp_world_t w;
+    cp_init(&w);
+    cp_qjs_result_t r;
+    const char *check = "typeof gpio.waitEdge + '/' + typeof ledc.fade";
+    CHECK(cp_qjs_eval(&w, CP_QJS_PROBE, check, NULL, &r) && !strcmp(r.value, "function/function"),
+          "both async helpers available");
+    /* Derive a platform-specific limit from the live VM after a successful
+     * call. The helper compiler needs temporary allocations above that level. */
+    cp_qjs_opts_t opts = {.mem_limit_bytes = r.mem_used_bytes};
+    cp_qjs_watch_t *watch = cp_qjs_watch_start(&w, "print('must not run')", &opts, &r);
+    CHECK(!watch && !r.ok && r.failed_cell == -1 && strstr(r.error, "globals/helpers") &&
+              !r.stdout_buf[0],
+          "helper initialization failure prevents entry to user JS");
+    CHECK(!r.backing_retained_bytes && w.qjs == CP_QJS_NONE && cp_safety_ok(&w),
+          "failed startup releases VM allocations and ownership");
+    CHECK(cp_qjs_eval(&w, CP_QJS_PROBE, check, NULL, &r) && !strcmp(r.value, "function/function"),
+          "fresh VM recovers after rejected startup");
 }
 
 static void test_footgun_regressions(void) {
@@ -265,7 +405,7 @@ static void test_footgun_regressions(void) {
     cp_init(&w);
     CHECK(cp_apply(&w, (cp_event_t){CP_EV_OPEN_NOTE, 0, 0}), "enter note screen");
 
-    mock_hw_t hw = {-1, -1, 0, 1000};
+    mock_hw_t hw = {.last_set_pin = -1, .last_set_val = -1, .fake_ms = 1000u};
     cp_qjs_opts_t opts = {0};
     opts.now_ms = mock_now_ms_virtual;
     opts.sleep_ms = mock_sleep_ms_virtual;
@@ -360,17 +500,53 @@ static void test_footgun_regressions(void) {
     CHECK(w.qjs == CP_QJS_NONE && cp_safety_ok(&w), "VM freed and safe");
 }
 
+#ifdef CP_QJS_ARENA_EXPERIMENT
+static void test_arena_profiles(void) {
+    cp_world_t w;
+    cp_init(&w);
+    cp_qjs_result_t r;
+    cp_qjs_opts_t opts = {0};
+    const uint8_t sizes[] = {0, 4, 2, 1, 4};
+    size_t baseline = 0;
+    for (size_t i = 0; i < sizeof(sizes); ++i) {
+        opts.arena_kib = sizes[i];
+        CHECK(cp_qjs_eval(&w, CP_QJS_PROBE, "new Uint8Array(1024).length", &opts, &r),
+              "arena profile evaluates");
+        CHECK(strcmp(r.value, "1024") == 0 && r.backing_retained_bytes == 0,
+              "arena profile tears down");
+        if (i == 0) {
+            baseline = r.backing_peak_bytes;
+        }
+        printf("  arena=%u KiB peak=%zu B\n", (unsigned)sizes[i], r.backing_peak_bytes);
+        CHECK(sizes[i] == 1 || sizes[i] == 2 ? r.backing_peak_bytes < baseline
+                                             : r.backing_peak_bytes == baseline,
+              "smaller arenas reduce peak and default remains 4 KiB");
+    }
+    opts.arena_kib = 3;
+    CHECK(!cp_qjs_eval(&w, CP_QJS_PROBE, "1", &opts, &r) && w.qjs == CP_QJS_NONE &&
+              r.backing_peak_bytes == 0,
+          "invalid profile rejected before runtime allocation");
+}
+#endif
+
 int main(void) {
     printf("cp_qjs host tests (ESP-IDF translated JS APIs on QuickJS-ng v0.18.0):\n");
     RUN_TEST(test_basic_eval_and_zero_resident);
+    RUN_TEST(test_watch_yields_notifies_and_releases_its_vm);
+    RUN_TEST(test_watch_stop_and_deadline_discard_pending_timers);
     RUN_TEST(test_replay_cells_share_bindings);
     RUN_TEST(test_exception_reports_failed_cell);
     RUN_TEST(test_esp_module_info_heap_pins_battery);
     RUN_TEST(test_gpio_config_get_set_and_guard_policies);
     RUN_TEST(test_ledc_multichannel_fade_and_wait_edge);
     RUN_TEST(test_i2c_master_bus_and_guard);
+    RUN_TEST(test_i2c_diagnostic_binding);
     RUN_TEST(test_timeout_and_memory_limit);
+    RUN_TEST(test_sandbox_init_is_atomic);
     RUN_TEST(test_footgun_regressions);
+#ifdef CP_QJS_ARENA_EXPERIMENT
+    RUN_TEST(test_arena_profiles);
+#endif
     printf("\nSummary: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

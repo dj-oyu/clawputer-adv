@@ -145,21 +145,28 @@ const uartSock = await connectTcpWithRetry(serialPort);
 console.log('[bridge] Connected to QEMU UART0');
 
 let lineBuf = '';
+uartSock.setEncoding('utf8');
 uartSock.on('data', (chunk) => {
-  lineBuf += chunk.toString('utf8');
+  lineBuf += chunk;
   let nl;
   while ((nl = lineBuf.indexOf('\n')) >= 0) {
     const line = lineBuf.slice(0, nl).replace(/\r$/, '');
     lineBuf = lineBuf.slice(nl + 1);
     if (line.startsWith('CPJSON:')) {
       const jsonStr = line.slice(7);
-      lastStateJson = jsonStr;
+      // Keep diagnostic replies and async watch events out of the world snapshot.
+      if (!jsonStr.startsWith('{"tag":"WATCH_NOTIFY"') && !jsonStr.startsWith('{"tag":"WATCH_DONE"') &&
+          !jsonStr.startsWith('{"tag":"HW_STATE"') && !jsonStr.startsWith('{"tag":"NOTICE_STATE"') &&
+          !jsonStr.startsWith('{"tag":"DISPLAY_STATE"') && !jsonStr.startsWith('{"tag":"CAPTURE_')) {
+        lastStateJson = jsonStr;
+      }
       broadcast(jsonStr);
-    } else if (line.startsWith('CPFB:')) {
-      const parts = line.slice(5).split(',');
+    } else if (line.startsWith('CPFB:') || line.startsWith('CPFB_EXT:') || line.startsWith('CPCAP:')) {
+      const separator = line.indexOf(':');
+      const parts = line.slice(separator + 1).split(',');
       if (parts.length === 5) {
         broadcast(JSON.stringify({
-          tag: 'fb',
+          tag: line.startsWith('CPCAP:') ? 'capture_strip' : separator === 4 ? 'fb' : 'fb_ext',
           x: Number(parts[0]),
           y: Number(parts[1]),
           w: Number(parts[2]),
@@ -211,6 +218,7 @@ server.on('upgrade', (req, socket) => {
     clients.delete(socket);
     console.log(`[bridge] Browser disconnected (${clients.size} active)`);
   });
+  socket.on('error', () => socket.destroy());
 });
 
 server.listen(port, '127.0.0.1', () => {

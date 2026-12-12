@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 void cp_note_init(cp_note_t *n) {
     if (!n) {
         return;
@@ -15,6 +19,7 @@ void cp_note_init(cp_note_t *n) {
     snprintf(n->cells[2].source, sizeof(n->cells[2].source), "= (vref / 2).toFixed(2) + 'V'");
     n->count = 3;
     n->cursor = 0;
+    n->caret = (uint16_t)strlen(n->cells[0].source);
 }
 
 bool cp_note_is_code_cell(const cp_note_cell_t *cell) { return cell && cell->source[0] == '='; }
@@ -46,6 +51,8 @@ int cp_note_add_cell(cp_note_t *n, cp_world_t *w, const char *source) {
         snprintf(n->cells[idx].source, sizeof(n->cells[idx].source), "%s", source);
     }
     n->cursor = idx;
+    n->caret = (uint16_t)strlen(n->cells[idx].source);
+    n->dirty = true;
     return idx;
 }
 
@@ -54,7 +61,15 @@ bool cp_note_set_cell(cp_note_t *n, int idx, const char *source) {
         return false;
     }
     /* Only source is mutable; immutable => output is updated exclusively by eval. */
-    snprintf(n->cells[idx].source, sizeof(n->cells[idx].source), "%s", source);
+    cp_note_cell_t *cell = &n->cells[idx];
+    if (strncmp(cell->source, source, sizeof(cell->source) - 1) != 0) {
+        cell->output_stale = cell->has_output;
+        n->dirty = true;
+    }
+    snprintf(cell->source, sizeof(cell->source), "%s", source);
+    if (idx == n->cursor) {
+        n->caret = (uint16_t)strlen(n->cells[idx].source);
+    }
     return true;
 }
 
@@ -79,6 +94,11 @@ bool cp_note_append_text(cp_note_t *n, int idx, const char *utf8, size_t len) {
     if (copy > 0u) {
         memcpy(dst + cur, utf8, copy);
         dst[cur + copy] = '\0';
+        n->cells[idx].output_stale = n->cells[idx].has_output;
+        n->dirty = true;
+        if (idx == n->cursor) {
+            n->caret = (uint16_t)(cur + copy);
+        }
     }
     return true;
 }
@@ -98,6 +118,11 @@ bool cp_note_backspace(cp_note_t *n, int idx) {
         pos--;
     }
     s[pos] = '\0';
+    n->cells[idx].output_stale = n->cells[idx].has_output;
+    n->dirty = true;
+    if (idx == n->cursor) {
+        n->caret = (uint16_t)pos;
+    }
     return true;
 }
 
@@ -105,17 +130,166 @@ bool cp_note_move_cursor(cp_note_t *n, cp_world_t *w, int delta) {
     if (!n || n->count <= 0) {
         return false;
     }
-    int next = n->cursor + delta;
-    if (next < 0 || next >= n->count) {
+    if (delta < -n->cursor || delta >= n->count - n->cursor) {
         return false;
     }
+    int next = n->cursor + delta;
     if (w) {
-        cp_event_t ev = {CP_EV_NOTE_MOVE_CELL, delta, 0};
+        cp_event_t ev = {CP_EV_NOTE_MOVE_CELL, next - w->note_cursor, 0};
         if (!cp_apply(w, ev)) {
             return false;
         }
     }
     n->cursor = next;
+    if (delta) {
+        n->caret = (uint16_t)strlen(n->cells[next].source);
+    }
+    return true;
+}
+
+static bool continuation(char ch) { return ((unsigned char)ch & 0xc0u) == 0x80u; }
+
+static size_t next_character(const char *source, size_t offset) {
+    if (source[offset]) {
+        do {
+            offset++;
+        } while (continuation(source[offset]));
+    }
+    return offset;
+}
+
+static size_t previous_character(const char *source, size_t offset) {
+    if (offset) {
+        do {
+            offset--;
+        } while (offset && continuation(source[offset]));
+    }
+    return offset;
+}
+
+static size_t first_editable(const cp_note_cell_t *cell) {
+    return cp_note_is_code_cell(cell) ? (size_t)(cp_note_code_body(cell) - cell->source) : 0;
+}
+
+static size_t line_start(const char *source, size_t first, size_t offset) {
+    while (offset > first && source[offset - 1] != '\n') {
+        offset--;
+    }
+    return offset;
+}
+
+static size_t line_end(const char *source, size_t offset) {
+    return offset + strcspn(source + offset, "\n");
+}
+
+static cp_note_cell_t *selected_cell(cp_note_t *n) {
+    return n && n->cursor >= 0 && n->cursor < n->count ? &n->cells[n->cursor] : NULL;
+}
+
+bool cp_note_caret_line_edge(cp_note_t *n, bool end) {
+    cp_note_cell_t *cell = selected_cell(n);
+    if (!cell) {
+        return false;
+    }
+    size_t offset = end ? line_end(cell->source, n->caret)
+                        : line_start(cell->source, first_editable(cell), n->caret);
+    n->caret = (uint16_t)offset;
+    return true;
+}
+
+bool cp_note_move_caret(cp_note_t *n, cp_world_t *w, int columns, int rows) {
+    cp_note_cell_t *cell = selected_cell(n);
+    if (!cell || (!columns && !rows)) {
+        return false;
+    }
+    const char *source = cell->source;
+    size_t first = first_editable(cell);
+    size_t offset = n->caret;
+    if (columns) {
+        if (columns < 0 ? offset > first : source[offset] != '\0') {
+            n->caret = (uint16_t)(columns < 0 ? previous_character(source, offset)
+                                              : next_character(source, offset));
+            return true;
+        }
+        if (!cp_note_move_cursor(n, w, columns < 0 ? -1 : 1)) {
+            return false;
+        }
+        if (columns > 0) {
+            n->caret = (uint16_t)first_editable(&n->cells[n->cursor]);
+        }
+        return true;
+    }
+
+    size_t start = line_start(source, first, offset);
+    size_t end = line_end(source, offset);
+    size_t column = 0;
+    for (size_t pos = start; pos < offset; pos = next_character(source, pos)) {
+        column++;
+    }
+    if (rows < 0 && start > first) {
+        start = line_start(source, first, start - 1);
+    } else if (rows > 0 && source[end]) {
+        start = end + 1;
+    } else {
+        if (!cp_note_move_cursor(n, w, rows < 0 ? -1 : 1)) {
+            return false;
+        }
+        cell = &n->cells[n->cursor];
+        source = cell->source;
+        first = first_editable(cell);
+        start = rows < 0 ? line_start(source, first, n->caret) : first;
+    }
+    while (column && source[start] && source[start] != '\n') {
+        start = next_character(source, start);
+        column--;
+    }
+    n->caret = (uint16_t)start;
+    return true;
+}
+
+bool cp_note_insert_at_caret(cp_note_t *n, const char *utf8, size_t len) {
+    cp_note_cell_t *cell = selected_cell(n);
+    if (!cell || !utf8) {
+        return false;
+    }
+    char *source = cell->source;
+    size_t used = strlen(source);
+    if (!len || len >= CP_NOTE_MAX_SOURCE - used || memchr(utf8, '\0', len)) {
+        return false;
+    }
+    memmove(source + n->caret + len, source + n->caret, used - n->caret + 1);
+    memcpy(source + n->caret, utf8, len);
+    cell->output_stale = cell->has_output;
+    n->dirty = true;
+    n->caret += (uint16_t)len;
+    size_t first = first_editable(cell);
+    if (n->caret < first) {
+        n->caret = (uint16_t)first;
+    }
+    return true;
+}
+
+bool cp_note_erase_at_caret(cp_note_t *n) {
+    cp_note_cell_t *cell = selected_cell(n);
+    if (!cell) {
+        return false;
+    }
+    size_t first = first_editable(cell);
+    if (n->caret <= first) {
+        if (first && !cell->source[first]) {
+            cell->source[0] = '\0';
+            n->caret = 0;
+            cell->output_stale = cell->has_output;
+            n->dirty = true;
+            return true;
+        }
+        return false;
+    }
+    size_t previous = previous_character(cell->source, n->caret);
+    memmove(cell->source + previous, cell->source + n->caret, strlen(cell->source + n->caret) + 1);
+    n->caret = (uint16_t)previous;
+    cell->output_stale = cell->has_output;
+    n->dirty = true;
     return true;
 }
 
@@ -144,6 +318,8 @@ bool cp_note_eval_cell(cp_note_t *n, cp_world_t *w, int target_idx, bool advance
     if (!res->rejected_by_core) {
         cell->has_output = true;
         cell->output_is_error = !ok;
+        cell->output_stale = false;
+        n->dirty = true;
         cell->last_elapsed_ms = res->elapsed_ms;
         if (ok) {
             if (res->stdout_buf[0] != '\0' && strcmp(res->value, "undefined") == 0) {
@@ -163,7 +339,9 @@ bool cp_note_eval_cell(cp_note_t *n, cp_world_t *w, int target_idx, bool advance
         }
     }
 
-    n->cursor = target_idx;
+    if (res->rejected_by_core || !cp_note_move_cursor(n, w, target_idx - n->cursor)) {
+        return false;
+    }
     if (advance_after) {
         if (target_idx + 1 < n->count) {
             cp_note_move_cursor(n, w, 1);
@@ -252,136 +430,196 @@ static void unescape_line(const char *src, size_t src_len, char *dst, size_t dst
     dst[j] = '\0';
 }
 
-size_t cp_note_serialize(const cp_note_t *n, char *buf, size_t buf_size) {
-    if (!n || !buf || buf_size < 16u) {
-        return 0u;
+enum {
+    NOTE_LINE_CAP =
+        2 * (CP_NOTE_MAX_SOURCE > CP_NOTE_MAX_OUTPUT ? CP_NOTE_MAX_SOURCE : CP_NOTE_MAX_OUTPUT) +
+        16,
+};
+
+typedef bool (*note_line_sink_t)(void *context, const char *line, size_t len);
+
+static bool write_note(const cp_note_t *n, note_line_sink_t sink, void *context) {
+    if (!n || n->count < 1 || n->count > CP_NOTE_MAX_CELLS) {
+        return false;
     }
-    int hdr = snprintf(buf, buf_size, "# CPNOTE v1\n@cursor %d\n", n->cursor);
-    if (hdr < 0) {
-        return 0u;
+    char line[NOTE_LINE_CAP];
+    int header = snprintf(line, sizeof(line), "# CPNOTE v1\n@cursor %d\n", n->cursor);
+    if (header < 0 || !sink(context, line, (size_t)header)) {
+        return false;
     }
-    size_t pos = ((size_t)hdr < buf_size) ? (size_t)hdr : (buf_size - 1u);
     for (int i = 0; i < n->count; i++) {
-        const cp_note_cell_t *c = &n->cells[i];
-        pos = append_escaped_line(buf, pos, buf_size, "@cell ", c->source);
-        if (c->has_output) {
-            pos = append_escaped_line(buf, pos, buf_size, c->output_is_error ? "@err " : "@out ",
-                                      c->output);
+        const cp_note_cell_t *cell = &n->cells[i];
+        size_t len = append_escaped_line(line, 0, sizeof(line), "@cell ", cell->source);
+        if (!sink(context, line, len)) {
+            return false;
+        }
+        if (cell->has_output) {
+            len = append_escaped_line(line, 0, sizeof(line),
+                                      cell->output_is_error ? "@err " : "@out ", cell->output);
+            if (!sink(context, line, len) ||
+                (cell->output_stale && !sink(context, "@stale\n", 7))) {
+                return false;
+            }
         }
     }
-    return pos;
+    return true;
 }
 
-bool cp_note_deserialize(cp_note_t *n, cp_world_t *w, const char *data, size_t len) {
-    if (!n || !data || len < 11u) {
-        return false;
-    }
-    if (strncmp(data, "# CPNOTE v1", 11u) != 0) {
-        return false;
-    }
-    cp_note_t *tmp = (cp_note_t *)calloc(1u, sizeof(*tmp));
-    if (!tmp) {
-        return false;
-    }
-    int parsed_cursor = 0;
+typedef struct {
+    char *buf;
+    size_t used;
+    size_t cap;
+} note_buffer_t;
 
-    size_t p = 0u;
-    while (p < len) {
-        size_t start = p;
-        while (p < len && data[p] != '\n') {
-            p++;
-        }
-        size_t line_len = p - start;
-        if (line_len > 0u && data[start + line_len - 1u] == '\r') {
-            line_len--;
-        }
-        if (p < len && data[p] == '\n') {
-            p++;
-        }
-        const char *line = data + start;
-        if (line_len >= 8u && strncmp(line, "@cursor ", 8u) == 0) {
-            parsed_cursor = atoi(line + 8u);
-        } else if (line_len >= 6u && strncmp(line, "@cell ", 6u) == 0) {
-            if (tmp->count < CP_NOTE_MAX_CELLS) {
-                int idx = tmp->count++;
-                unescape_line(line + 6u, line_len - 6u, tmp->cells[idx].source,
-                              sizeof(tmp->cells[idx].source));
-            }
-        } else if (line_len >= 5u && strncmp(line, "@out ", 5u) == 0 && tmp->count > 0) {
-            cp_note_cell_t *c = &tmp->cells[tmp->count - 1];
-            c->has_output = true;
-            c->output_is_error = false;
-            unescape_line(line + 5u, line_len - 5u, c->output, sizeof(c->output));
-        } else if (line_len >= 5u && strncmp(line, "@err ", 5u) == 0 && tmp->count > 0) {
-            cp_note_cell_t *c = &tmp->cells[tmp->count - 1];
-            c->has_output = true;
-            c->output_is_error = true;
-            unescape_line(line + 5u, line_len - 5u, c->output, sizeof(c->output));
-        }
-    }
-    if (tmp->count <= 0) {
-        free(tmp);
+static bool write_note_buffer(void *context, const char *line, size_t len) {
+    note_buffer_t *out = context;
+    if (len >= out->cap - out->used) {
         return false;
     }
-    if (parsed_cursor < 0) {
-        parsed_cursor = 0;
+    memcpy(out->buf + out->used, line, len);
+    out->used += len;
+    out->buf[out->used] = '\0';
+    return true;
+}
+
+size_t cp_note_serialize(const cp_note_t *n, char *buf, size_t buf_size) {
+    if (!buf || !buf_size) {
+        return 0;
     }
-    if (parsed_cursor >= tmp->count) {
-        parsed_cursor = tmp->count - 1;
+    note_buffer_t out = {.buf = buf, .cap = buf_size};
+    if (!write_note(n, write_note_buffer, &out)) {
+        buf[0] = '\0';
+        return 0;
     }
-    tmp->cursor = parsed_cursor;
+    return out.used;
+}
+
+static bool read_note_line(cp_note_t *tmp, const char *line, size_t len) {
+    if (len && line[len - 1] == '\r') {
+        len--;
+    }
+    if (len >= 8 && memcmp(line, "@cursor ", 8) == 0) {
+        unsigned cursor = 0;
+        for (size_t i = 8; i < len && line[i] >= '0' && line[i] <= '9'; i++) {
+            cursor = cursor * 10 + (unsigned)(line[i] - '0');
+            if (cursor >= CP_NOTE_MAX_CELLS) {
+                cursor = CP_NOTE_MAX_CELLS - 1;
+                break;
+            }
+        }
+        tmp->cursor = (int)cursor;
+    } else if (len >= 6 && memcmp(line, "@cell ", 6) == 0) {
+        if (tmp->count == CP_NOTE_MAX_CELLS) {
+            return false;
+        }
+        cp_note_cell_t *cell = &tmp->cells[tmp->count++];
+        unescape_line(line + 6, len - 6, cell->source, sizeof(cell->source));
+    } else if (tmp->count) {
+        cp_note_cell_t *cell = &tmp->cells[tmp->count - 1];
+        bool output = len >= 5 && memcmp(line, "@out ", 5) == 0;
+        bool error = len >= 5 && memcmp(line, "@err ", 5) == 0;
+        if (output || error) {
+            cell->has_output = true;
+            cell->output_is_error = error;
+            unescape_line(line + 5, len - 5, cell->output, sizeof(cell->output));
+        } else if (len == 6 && memcmp(line, "@stale", 6) == 0) {
+            cell->output_stale = cell->has_output;
+        }
+    }
+    return true;
+}
+
+static bool apply_loaded_note(cp_note_t *n, cp_world_t *w, cp_note_t *tmp) {
+    if (!tmp->count) {
+        return false;
+    }
+    if (tmp->cursor >= tmp->count) {
+        tmp->cursor = tmp->count - 1;
+    }
+    tmp->caret = (uint16_t)strlen(tmp->cells[tmp->cursor].source);
     *n = *tmp;
     if (w) {
         w->note_cells = tmp->count;
         w->note_cursor = tmp->cursor;
     }
-    free(tmp);
     return true;
 }
 
+bool cp_note_deserialize(cp_note_t *n, cp_world_t *w, const char *data, size_t len) {
+    if (!n || !data || len < 11 || memcmp(data, "# CPNOTE v1", 11) != 0) {
+        return false;
+    }
+    cp_note_t *tmp = calloc(1, sizeof(*tmp));
+    if (!tmp) {
+        return false;
+    }
+    bool ok = true;
+    while (len && ok) {
+        const char *newline = memchr(data, '\n', len);
+        size_t line_len = newline ? (size_t)(newline - data) : len;
+        ok = read_note_line(tmp, data, line_len);
+        size_t consumed = line_len + (newline != NULL);
+        data += consumed;
+        len -= consumed;
+    }
+    ok = ok && apply_loaded_note(n, w, tmp);
+    free(tmp);
+    return ok;
+}
+
+static bool write_note_file(void *context, const char *line, size_t len) {
+    return fwrite(line, 1, len, context) == len;
+}
+
 bool cp_note_save_file(const cp_note_t *n, const char *path) {
-    if (!n || !path || path[0] == '\0') {
+    if (!n || !path || !*path) {
         return false;
     }
-    size_t cap = 16384u;
-    char *buf = (char *)malloc(cap);
-    if (!buf) {
+    size_t len = strlen(path) + sizeof(".tmp");
+    char *staged = malloc(len);
+    if (!staged) {
         return false;
     }
-    size_t sz = cp_note_serialize(n, buf, cap);
-    if (sz == 0u) {
-        free(buf);
-        return false;
+    snprintf(staged, len, "%s.tmp", path);
+    FILE *fp = fopen(staged, "wb");
+    bool ok = false;
+    if (fp) {
+        ok = write_note(n, write_note_file, fp);
+        ok = fclose(fp) == 0 && ok;
+        if (ok) {
+#ifdef _WIN32
+            ok = MoveFileExA(staged, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+            ok = rename(staged, path) == 0;
+#endif
+        }
+        if (!ok) {
+            remove(staged);
+        }
     }
-    FILE *fp = fopen(path, "wb");
-    if (!fp) {
-        free(buf);
-        return false;
-    }
-    size_t written = fwrite(buf, 1u, sz, fp);
-    int rc = fclose(fp);
-    free(buf);
-    return (written == sz) && (rc == 0);
+    free(staged);
+    return ok;
 }
 
 bool cp_note_load_file(cp_note_t *n, cp_world_t *w, const char *path) {
-    if (!n || !path || path[0] == '\0') {
+    if (!n || !path || !*path) {
         return false;
     }
     FILE *fp = fopen(path, "rb");
     if (!fp) {
         return false;
     }
-    size_t cap = 16384u;
-    char *buf = (char *)malloc(cap);
-    if (!buf) {
-        fclose(fp);
-        return false;
+    char line[NOTE_LINE_CAP];
+    cp_note_t *tmp = calloc(1, sizeof(*tmp));
+    bool ok = tmp && fgets(line, sizeof(line), fp) && strncmp(line, "# CPNOTE v1", 11) == 0;
+    while (ok && fgets(line, sizeof(line), fp)) {
+        size_t len = strlen(line);
+        bool has_newline = len && line[len - 1] == '\n';
+        ok = (has_newline || feof(fp)) && read_note_line(tmp, line, len - has_newline);
     }
-    size_t got = fread(buf, 1u, cap - 1u, fp);
-    fclose(fp);
-    buf[got] = '\0';
-    bool ok = cp_note_deserialize(n, w, buf, got);
-    free(buf);
+    ok = ok && !ferror(fp);
+    ok = fclose(fp) == 0 && ok;
+    ok = ok && apply_loaded_note(n, w, tmp);
+    free(tmp);
     return ok;
 }

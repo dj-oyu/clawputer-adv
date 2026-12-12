@@ -171,8 +171,11 @@ static void refresh(const cp_world_t *world) {
     }
     case WIFI_RADIO:
         snprintf(view->title, sizeof(view->title), "WI-FI RADIO");
-        add_row(view, "ON", "ENABLE WI-FI", radio_preview);
-        add_row(view, "OFF", "AIRPLANE MODE", !radio_preview);
+        wifi.radio_preview =
+            radio_preview ? CP_UI_WIFI_RADIO_PREVIEW_ON : CP_UI_WIFI_RADIO_PREVIEW_OFF;
+        add_row(view, "ON", world->wifi_on ? "CURRENT" : "ENABLE WI-FI", radio_preview);
+        add_row(view, "OFF", world->wifi_on ? "AIRPLANE MODE" : "CURRENT", !radio_preview);
+        snprintf(view->status, sizeof(view->status), "ENTER:APPLY  ESC:CANCEL");
         break;
     case WIFI_SCANNING:
         snprintf(view->title, sizeof(view->title), "SCAN NETWORKS");
@@ -200,12 +203,18 @@ static void refresh(const cp_world_t *world) {
     case WIFI_SSID:
         snprintf(view->title, sizeof(view->title), "MANUAL SSID");
         snprintf(view->field, sizeof(view->field), "%.32s", input);
+        if (!status) {
+            snprintf(view->status, sizeof(view->status), "ENTER:NEXT  ESC:CANCEL");
+        }
         break;
     case WIFI_PASSWORD: {
         snprintf(view->title, sizeof(view->title), "WI-FI PASSWORD");
         size_t shown =
             input_length < sizeof(view->field) - 1 ? input_length : sizeof(view->field) - 1;
         memset(view->field, '*', shown);
+        if (!status) {
+            snprintf(view->status, sizeof(view->status), "ENTER:CONNECT  ESC:CANCEL");
+        }
         break;
     }
     case WIFI_JOINING:

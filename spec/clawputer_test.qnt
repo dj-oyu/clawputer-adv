@@ -74,4 +74,20 @@ module clawputer_test {
       .then(all { assert(avatarPoseOf(w) == Av3D), assert(canQjsStart(w, QProbe)), w' = fQjsStart(w, QProbe) })
       .then(all { assert(avatarPoseOf(w) == AvFull), assert(dramUsedKb(w) <= DRAM_LIMIT_KB), w' = fQjsFinish(w, false) })
       .then(all { assert(avatarPoseOf(w) == Av3D), assert(safety), w' = w })
+
+  run signageShortcutSuspendsPickerTest =
+    init
+      .then(all { w' = fOpenHw(w) })
+      .then(all { assert(canToggleSignage(w)), w' = fToggleSignage(w) })
+      .then(all { assert(w.screen == SSignage), w' = fToggleSignage(w) })
+      .then(all { w' = fBeginSettingEdit(w, EdPicking) })
+      .then(all { w' = fPreviewSetting(w, 50) })
+      .then(all { assert(canToggleSignage(w)), w' = fToggleSignage(w) })
+      .then(all { assert(safety), assert(not(canCommitSetting(w))), w' = fGoBack(w) })
+      .then(all { assert(w.settingEdit == EdPicking), assert(w.previewValue == 50), w' = fCancelSetting(w) })
+      .then(all { w' = fBeginSettingEdit(w, EdText) })
+      .then(all { assert(not(canToggleSignage(w))), w' = fCancelSetting(w) })
+      .then(all { w' = fOpenAgent(w) })
+      .then(all { w' = fOpenNote(w) })
+      .then(all { assert(not(canToggleSignage(w))), assert(w.returnToAgent), assert(safety), w' = w })
 }

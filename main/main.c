@@ -139,6 +139,7 @@ static const char *guard_name(cp_guard_policy_t g) {
 }
 
 static cp_note_t g_note;
+static char g_note_path[64] = CP_STORAGE_NOTES_DIR "/default.cpnote";
 static cp_xmb_t g_xmb;
 enum { SETTINGS_VERSION = 1 };
 typedef struct {
@@ -326,6 +327,17 @@ static const ev_map_t EV_MAP[] = {
     {"ATTEMPT_PIN", CP_EV_ATTEMPT_PIN},
 };
 
+static void copy_ime_label(char *dst, size_t capacity, const char *src, size_t length) {
+    size_t copy = length < capacity ? length : capacity - 1;
+    while (copy < length && copy > 0 && ((unsigned char)src[copy] & 0xc0) == 0x80) {
+        copy--;
+    }
+    if (copy > 0) {
+        memcpy(dst, src, copy);
+    }
+    dst[copy] = '\0';
+}
+
 static void sync_ime_to_ui(void) {
     cp_ui_ime_state_t st;
     memset(&st, 0, sizeof(st));
@@ -334,25 +346,23 @@ static void sync_ime_to_ui(void) {
     st.mode = ime_mode(&g_ime);
     size_t plen = 0u;
     const char *pre = ime_preedit(&g_ime, &plen);
-    if (pre && plen > 0u) {
-        size_t copy = plen < sizeof(st.preedit) - 1u ? plen : sizeof(st.preedit) - 1u;
-        memcpy(st.preedit, pre, copy);
-        st.preedit[copy] = '\0';
-    }
+    copy_ime_label(st.preedit, sizeof(st.preedit), pre, plen);
     int nc = ime_cand_count(&g_ime);
+    int first = 0;
+    int selected = ime_sel(&g_ime);
     if (nc > 4) {
+        first = selected > 0 ? selected - 1 : 0;
+        if (first > nc - 4) {
+            first = nc - 4;
+        }
         nc = 4;
     }
     st.cand_count = nc;
-    st.sel = ime_sel(&g_ime);
+    st.sel = selected - first;
     for (int i = 0; i < nc; i++) {
         size_t clen = 0u;
-        const char *cs = ime_cand(&g_ime, i, &clen);
-        if (cs && clen > 0u) {
-            size_t copy = clen < sizeof(st.cands[i]) - 1u ? clen : sizeof(st.cands[i]) - 1u;
-            memcpy(st.cands[i], cs, copy);
-            st.cands[i][copy] = '\0';
-        }
+        const char *cs = ime_cand(&g_ime, first + i, &clen);
+        copy_ime_label(st.cands[i], sizeof(st.cands[i]), cs, clen);
     }
     ime_view_clear(&g_ime);
     cp_ui_sync_ime(&st);
@@ -811,6 +821,112 @@ static bool handle_zclaw_menu_key(cp_world_t *w, cp_key_t key) {
     return true;
 }
 
+static bool run_note_cell(cp_world_t *w, int index, bool advance_after) {
+    cp_qjs_result_t result = {0};
+    bool handled = false;
+    bool ok = false;
+    if (index >= 0 && index < g_note.count && cp_note_is_code_cell(&g_note.cells[index])) {
+        cp_music_prepare_qjs(w, CP_QJS_NOTE);
+        cp_ui_prepare_qjs(w, CP_QJS_NOTE);
+        int blocked = w->pin_blocked_count;
+        ok = cp_note_eval_cell(&g_note, w, index, advance_after, NULL, &result);
+        handled = !result.rejected_by_core;
+        notify_pin_guard(w, blocked);
+        sync_watch_world(w);
+    }
+    emit_note_eval(index, ok, handled ? &result : NULL, &g_note, w);
+    return handled;
+}
+
+static bool save_note(cp_world_t *w, const char *path, bool keyboard) {
+    bool ok = cp_storage_ready() && cp_note_save_file(&g_note, path);
+    if (strcmp(path, g_note_path) == 0) {
+        g_note.save_failed = !ok;
+        if (ok) {
+            g_note.dirty = false;
+        }
+        cp_ui_sync(w, &g_note, g_xmb);
+    }
+    if (keyboard) {
+        cp_ui_notify_note_save(ok);
+    } else {
+        cp_ui_notify(ok ? CP_NOTIFY_OK : CP_NOTIFY_ERR, ok ? "NOTE SAVED" : "NOTE SAVE FAILED");
+    }
+    return ok;
+}
+
+static bool note_has_preedit(void) {
+    size_t length = 0;
+    ime_preedit(&g_ime, &length);
+    return length > 0 || ime_cand_count(&g_ime) > 0;
+}
+
+static ime_disp_t feed_note_ime(cp_key_event_t event) {
+    static const char *const tokens[] = {
+        [CP_KEY_LEFT] = "left",    [CP_KEY_RIGHT] = "right",       [CP_KEY_UP] = "up",
+        [CP_KEY_DOWN] = "down",    [CP_KEY_BACK] = "esc",          [CP_KEY_NOTE_HOME] = "home",
+        [CP_KEY_NOTE_END] = "end", [CP_KEY_NOTE_CELL_UP] = "pgup", [CP_KEY_NOTE_CELL_DOWN] = "pgdn",
+    };
+    if (event.key == CP_KEY_NOTE_IME) {
+        return ime_feed(&g_ime, "\0ime", 4);
+    }
+    if (!ime_on(&g_ime)) {
+        return IME_PASS;
+    }
+    if (event.text) {
+        return ime_feed(&g_ime, &event.text, 1);
+    }
+    switch (event.key) {
+    case CP_KEY_ENTER:
+        return ime_feed(&g_ime, "\n", 1);
+    case CP_KEY_ERASE:
+        return ime_feed(&g_ime, "\b", 1);
+    case CP_KEY_TAB:
+        return note_has_preedit() ? ime_feed(&g_ime, "\t", 1) : IME_PASS;
+    default:
+        break;
+    }
+    if (event.key < sizeof(tokens) / sizeof(tokens[0]) && tokens[event.key]) {
+        char input[6] = {0};
+        size_t length = strlen(tokens[event.key]);
+        memcpy(input + 1, tokens[event.key], length);
+        return ime_feed(&g_ime, input, 1 + length);
+    }
+    return IME_PASS;
+}
+
+static bool handle_note_key(cp_world_t *w, cp_key_event_t event) {
+    cp_key_t key = event.key;
+    bool changed;
+    if (event.text) {
+        changed = cp_note_insert_at_caret(&g_note, &event.text, 1);
+    } else if (key == CP_KEY_UP || key == CP_KEY_DOWN) {
+        changed = cp_note_move_caret(&g_note, w, 0, key == CP_KEY_UP ? -1 : 1);
+    } else if (key == CP_KEY_LEFT || key == CP_KEY_RIGHT) {
+        changed = cp_note_move_caret(&g_note, w, key == CP_KEY_LEFT ? -1 : 1, 0);
+    } else if (key == CP_KEY_NOTE_HOME || key == CP_KEY_NOTE_END) {
+        changed = cp_note_caret_line_edge(&g_note, key == CP_KEY_NOTE_END);
+    } else if (key == CP_KEY_NOTE_CELL_UP || key == CP_KEY_NOTE_CELL_DOWN) {
+        changed = cp_note_move_cursor(&g_note, w, key == CP_KEY_NOTE_CELL_UP ? -1 : 1);
+    } else if (key == CP_KEY_ENTER) {
+        changed = cp_note_insert_at_caret(&g_note, "\n", 1);
+    } else if (key == CP_KEY_ERASE) {
+        changed = cp_note_erase_at_caret(&g_note);
+    } else if (key == CP_KEY_NOTE_RUN_NEXT && !cp_note_is_code_cell(&g_note.cells[g_note.cursor])) {
+        bool at_end = g_note.cursor + 1 == g_note.count;
+        changed =
+            at_end ? cp_note_add_cell(&g_note, w, "") >= 0 : cp_note_move_cursor(&g_note, w, 1);
+    } else if (key == CP_KEY_NOTE_RUN || key == CP_KEY_NOTE_RUN_NEXT) {
+        return run_note_cell(w, g_note.cursor, key == CP_KEY_NOTE_RUN_NEXT);
+    } else {
+        return false;
+    }
+    if (changed) {
+        cp_ui_sync(w, &g_note, g_xmb);
+    }
+    return changed;
+}
+
 static bool handle_key(cp_world_t *w, cp_key_event_t event) {
     cp_key_t key = event.key;
     if (key == CP_KEY_EXT_LCD) {
@@ -819,8 +935,43 @@ static bool handle_key(cp_world_t *w, cp_key_event_t event) {
     if (key == CP_KEY_MUSIC) {
         return toggle_music_hud(w);
     }
+    if (w->screen == CP_SCREEN_AGENT && (event.text == 'n' || event.text == 'N')) {
+        return apply_ui_event(w, CP_EV_OPEN_NOTE);
+    }
+    if (w->screen == CP_SCREEN_NOTE && !w->music_hud) {
+        ime_disp_t disp = feed_note_ime(event);
+        bool applied = true;
+        if (disp == IME_TEXT) {
+            size_t length = 0;
+            const char *text = ime_text(&g_ime, &length);
+            applied = length == 0 || cp_note_insert_at_caret(&g_note, text, length);
+            if (applied) {
+                cp_ui_sync(w, &g_note, g_xmb);
+            } else {
+                cp_ui_notify(CP_NOTIFY_WARN, "NOTE CELL FULL");
+            }
+        }
+        if (ime_on(&g_ime) && ime_mode(&g_ime) == SKK_MODE_ASCII) {
+            ime_set_on(&g_ime, false);
+        }
+        if (ime_view(&g_ime)) {
+            sync_ime_to_ui();
+        }
+        if (disp != IME_PASS) {
+            return applied;
+        }
+    }
     if (key == CP_KEY_TAB) {
         return toggle_signage(w);
+    }
+    if (w->screen == CP_SCREEN_NOTE &&
+        (key == CP_KEY_NOTE_SAVE || key == CP_KEY_NOTE_RUN || key == CP_KEY_NOTE_RUN_NEXT) &&
+        note_has_preedit()) {
+        cp_ui_notify(CP_NOTIFY_WARN, "FINISH CONVERSION");
+        return false;
+    }
+    if (w->screen == CP_SCREEN_NOTE && key == CP_KEY_NOTE_SAVE) {
+        return save_note(w, g_note_path, true);
     }
     if (w->music_hud && !cp_wifi_menu_text() && !cp_endpoint_menu_text()) {
         if (key == CP_KEY_BACK) {
@@ -876,8 +1027,21 @@ static bool handle_key(cp_world_t *w, cp_key_event_t event) {
     if (g_xmb.zclaw_menu) {
         return handle_zclaw_menu_key(w, key);
     }
+    if (w->screen == CP_SCREEN_NOTE && (key != CP_KEY_BACK || event.text)) {
+        return handle_note_key(w, event);
+    }
     if (key == CP_KEY_BACK) {
-        return apply_ui_event(w, CP_EV_GO_BACK);
+        if (w->screen == CP_SCREEN_NOTE && (g_note.dirty || g_note.save_failed) &&
+            !save_note(w, g_note_path, true)) {
+            return false;
+        }
+        bool was_note = w->screen == CP_SCREEN_NOTE;
+        bool applied = apply_ui_event(w, CP_EV_GO_BACK);
+        if (applied && was_note && ime_on(&g_ime)) {
+            ime_set_on(&g_ime, false);
+            sync_ime_to_ui();
+        }
+        return applied;
     }
     if (w->screen == CP_SCREEN_HW) {
         return finish_probe_action(w, cp_hw_key(w, key, watch_now_ms()));
@@ -942,10 +1106,24 @@ static bool handle_key(cp_world_t *w, cp_key_event_t event) {
 #ifdef CONFIG_CLAWPUTER_QEMU
 static cp_key_event_t parse_emu_key(const char *line) {
     static const char *const names[] = {
-        [CP_KEY_LEFT] = "LEFT",       [CP_KEY_RIGHT] = "RIGHT", [CP_KEY_UP] = "UP",
-        [CP_KEY_DOWN] = "DOWN",       [CP_KEY_ENTER] = "ENTER", [CP_KEY_BACK] = "BACK",
-        [CP_KEY_TAB] = "TAB",         [CP_KEY_MUSIC] = "MUSIC", [CP_KEY_ERASE] = "ERASE",
+        [CP_KEY_LEFT] = "LEFT",
+        [CP_KEY_RIGHT] = "RIGHT",
+        [CP_KEY_UP] = "UP",
+        [CP_KEY_DOWN] = "DOWN",
+        [CP_KEY_ENTER] = "ENTER",
+        [CP_KEY_BACK] = "BACK",
+        [CP_KEY_TAB] = "TAB",
+        [CP_KEY_MUSIC] = "MUSIC",
+        [CP_KEY_ERASE] = "ERASE",
         [CP_KEY_EXT_LCD] = "EXT_LCD",
+        [CP_KEY_NOTE_RUN] = "RUN",
+        [CP_KEY_NOTE_RUN_NEXT] = "RUNNEXT",
+        [CP_KEY_NOTE_HOME] = "HOME",
+        [CP_KEY_NOTE_END] = "END",
+        [CP_KEY_NOTE_CELL_UP] = "JUMPUP",
+        [CP_KEY_NOTE_CELL_DOWN] = "JUMPDN",
+        [CP_KEY_NOTE_SAVE] = "SAVE",
+        [CP_KEY_NOTE_IME] = "IME",
     };
     char name[8];
     char extra;
@@ -954,7 +1132,7 @@ static cp_key_event_t parse_emu_key(const char *line) {
         return (cp_key_event_t){.text = (char)value};
     }
     if (sscanf(line, "%*s %7s %c", name, &extra) == 1) {
-        for (int key = CP_KEY_LEFT; key <= CP_KEY_EXT_LCD; key++) {
+        for (int key = CP_KEY_LEFT; key <= CP_KEY_NOTE_IME; key++) {
             if (strcmp(name, names[key]) == 0) {
                 return (cp_key_event_t){.key = (cp_key_t)key};
             }
@@ -1067,6 +1245,7 @@ static void handle_line(cp_world_t *w, char *line) {
         w->wifi_on = cp_net_set_radio(true) == ESP_OK;
         w->wifi_connected = cp_net_connected();
         cp_note_init(&g_note);
+        snprintf(g_note_path, sizeof(g_note_path), "%s/default.cpnote", CP_STORAGE_NOTES_DIR);
         g_xmb = (cp_xmb_t){0};
 #ifndef CONFIG_CLAWPUTER_QEMU
         cp_ui_set_backlight(100);
@@ -1238,9 +1417,7 @@ static void handle_line(cp_world_t *w, char *line) {
         char name[32] = "default";
         (void)sscanf(line, "%*31s %31s", name);
         char path[64];
-        bool ok = cp_storage_ready() && cp_storage_note_path(name, path, sizeof(path)) &&
-                  cp_note_save_file(&g_note, path);
-        cp_ui_notify(ok ? CP_NOTIFY_OK : CP_NOTIFY_ERR, ok ? "NOTE SAVED" : "NOTE SAVE FAILED");
+        bool ok = cp_storage_note_path(name, path, sizeof(path)) && save_note(w, path, false);
         size_t total_b = 0u;
         size_t used_b = 0u;
         (void)cp_storage_info(&total_b, &used_b);
@@ -1258,6 +1435,7 @@ static void handle_line(cp_world_t *w, char *line) {
         bool ok = cp_storage_ready() && cp_storage_note_path(name, path, sizeof(path)) &&
                   cp_note_load_file(&g_note, w, path);
         if (ok) {
+            snprintf(g_note_path, sizeof(g_note_path), "%s", path);
             cp_ui_sync(w, &g_note, g_xmb);
         }
         char esc0[128] = "";
@@ -1322,15 +1500,7 @@ static void handle_line(cp_world_t *w, char *line) {
         return;
     }
     if (strcmp(cmd, "NOTE_EVAL") == 0 && n >= 2) {
-        cp_qjs_result_t res;
-        memset(&res, 0, sizeof(res));
-        cp_music_prepare_qjs(w, CP_QJS_NOTE);
-        cp_ui_prepare_qjs(w, CP_QJS_NOTE);
-        int blocked = w->pin_blocked_count;
-        bool ok = cp_note_eval_cell(&g_note, w, a0, (n >= 3 && a1 != 0), NULL, &res);
-        notify_pin_guard(w, blocked);
-        sync_watch_world(w);
-        emit_note_eval(a0, ok, &res, &g_note, w);
+        run_note_cell(w, a0, n >= 3 && a1 != 0);
         return;
     }
     if (strcmp(cmd, "WIFI_SCAN") == 0) {
@@ -1382,6 +1552,10 @@ static void handle_line(cp_world_t *w, char *line) {
                 ok = toggle_external_display(w);
                 emit_state(cmd, ok, w);
                 return;
+            } else if (ev.kind == CP_EV_NOTE_ADD_CELL) {
+                ok = cp_note_add_cell(&g_note, w, "") >= 0;
+            } else if (ev.kind == CP_EV_NOTE_MOVE_CELL) {
+                ok = cp_note_move_cursor(&g_note, w, ev.arg0);
             } else if (ev.kind == CP_EV_PREVIEW_SETTING || ev.kind == CP_EV_COMMIT_SETTING ||
                        ev.kind == CP_EV_CANCEL_SETTING) {
                 if (cp_music_state()->editing_volume) {
@@ -1444,10 +1618,7 @@ void app_main(void) {
     ime_attach(&g_ime, &g_skk_dict);
 
     if (cp_storage_init() == ESP_OK) {
-        char def_path[64];
-        if (cp_storage_note_path("default", def_path, sizeof(def_path))) {
-            (void)cp_note_load_file(&g_note, &world, def_path);
-        }
+        (void)cp_note_load_file(&g_note, &world, g_note_path);
     }
     world.wifi_on = world.wifi_connected = false;
     if (cp_net_init() == ESP_OK) {

@@ -14,6 +14,14 @@ typedef enum {
     CP_KEY_MUSIC,
     CP_KEY_ERASE,
     CP_KEY_EXT_LCD,
+    CP_KEY_NOTE_RUN,
+    CP_KEY_NOTE_RUN_NEXT,
+    CP_KEY_NOTE_HOME,
+    CP_KEY_NOTE_END,
+    CP_KEY_NOTE_CELL_UP,
+    CP_KEY_NOTE_CELL_DOWN,
+    CP_KEY_NOTE_SAVE,
+    CP_KEY_NOTE_IME,
 } cp_key_t;
 
 typedef struct {
