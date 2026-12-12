@@ -1784,12 +1784,13 @@ static void draw_ext_stage(const mu_dc_t *dc) {
         char sensor[52];
         snprintf(sensor, sizeof(sensor), "G1 %s / I2C %s", *adc ? adc : "--", *i2c ? i2c : "--");
         draw_ext_line(dc, 18, 68, false, MU_RGB(0x5EF29D), sensor);
-    } else {
+    } else if (s_notice.level == CP_NOTIFY_NONE) {
         const cp_xmb_setting_t *scenes = cp_xmb_setting(CP_XMB_PICK_SCENE);
+        unsigned probes = active_probe_count(&s_hardware);
         char summary[56];
-        snprintf(summary, sizeof(summary), "SCENE: %s / %u PROBES ACTIVE",
-                 scenes->options[visible_scene()], active_probe_count(&s_hardware));
-        draw_ext_line(dc, 18, 61, false, MU_RGB(0x9FD9E8), summary);
+        snprintf(summary, sizeof(summary), "SCENE: %s / %u %s", scenes->options[visible_scene()],
+                 probes, probes == 1 ? "PROBE" : "PROBES");
+        draw_ext_line(dc, 18, 51, false, MU_RGB(0x9FD9E8), summary);
     }
     if (s_world.music == CP_MUSIC_PLAYING && s_music.selected) {
         int y = signage ? 176 : 170;
@@ -1953,12 +1954,31 @@ esp_err_t cp_ui_init(esp_lcd_panel_handle_t panel, esp_lcd_panel_io_handle_t io,
     return ESP_OK;
 }
 
+static bool external_note_changed(const cp_note_t *note) {
+    if (s_note.count != note->count || s_note.cursor != note->cursor) {
+        return true;
+    }
+    for (int i = 0; i < note->count; i++) {
+        const cp_note_cell_t *before = &s_note.cells[i];
+        const cp_note_cell_t *after = &note->cells[i];
+        if (strcmp(before->source, after->source) || before->has_output != after->has_output ||
+            (after->has_output && (before->output_is_error != after->output_is_error ||
+                                   before->output_stale != after->output_stale ||
+                                   strcmp(before->output, after->output)))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void cp_ui_sync(const cp_world_t *w, const cp_note_t *note, cp_xmb_t xmb) {
     if (!s_screen || !w || !note) {
         return;
     }
     if (mu_lock(200)) {
         bool display_changed = s_world.ext_lcd != w->ext_lcd;
+        bool note_changed =
+            s_ext_y && w->ext_lcd && w->screen == CP_SCREEN_NOTE && external_note_changed(note);
         if (display_changed || s_world.screen != w->screen || w->music_hud) {
             s_star_step = 0;
         }
@@ -1972,6 +1992,8 @@ void cp_ui_sync(const cp_world_t *w, const cp_note_t *note, cp_xmb_t xmb) {
         if (display_changed || previous_scene != visible_scene() ||
             previous_mode != cp_bg_mode(w) || playback_changed) {
             rebuild_scene();
+            cp_ui_ext_refresh();
+        } else if (note_changed) {
             cp_ui_ext_refresh();
         }
         if (cp_avatar_pose(w) == CP_AVATAR_3D) {
