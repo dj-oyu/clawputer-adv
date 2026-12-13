@@ -154,7 +154,7 @@ static esp_err_t init_panel(void) {
         {0xc1, 1, 0, {0x10}},
         {0xc5, 2, 0, {0x3e, 0x28}},
         {0xc7, 1, 0, {0x86}},
-        {LCD_MADCTL, 1, 0, {0x68}},       // landscape, BGR
+        {LCD_MADCTL, 1, 0, {0xe8}},       // landscape, BGR, kobako orientation
         {LCD_PIXEL_FORMAT, 1, 0, {0x55}}, // RGB565
         {0xb1, 2, 0, {0x00, 0x18}},
         {0xb6, 3, 0, {0x08, 0x82, 0x27}},
