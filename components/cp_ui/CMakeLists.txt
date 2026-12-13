@@ -1,7 +1,7 @@
 set(cp_ui_sources "cp_ui.c" "cp_ui_avatar.c" "cp_ui_scene.c" "cp_ui_emu_panel.c" "cp_xmb.c")
 if(NOT CONFIG_CLAWPUTER_QEMU)
     list(APPEND cp_ui_sources "cp_ui_cardputer.c" "cp_ui_msp2807.c")
-    set(cp_ui_native_requires cp_storage)
+    set(cp_ui_native_requires cp_storage esp_timer)
 endif()
 
 idf_component_register(

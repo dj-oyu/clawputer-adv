@@ -1173,12 +1173,12 @@ static void rebuild_scene(void) {
     }
 }
 
-static void clock_text(char clock[12]) {
+void cp_ui_clock_text(char clock[12]) {
     if (s_clock_minute >= 0) {
-        snprintf(clock, 12, "%02u:%02u UTC", (unsigned)s_clock_minute / 60 % 24,
+        snprintf(clock, 12, "%02u:%02u JST", (unsigned)s_clock_minute / 60 % 24,
                  (unsigned)s_clock_minute % 60);
     } else {
-        memcpy(clock, "--:-- UTC", sizeof("--:-- UTC"));
+        memcpy(clock, "--:-- JST", sizeof("--:-- JST"));
     }
 }
 
@@ -1436,9 +1436,9 @@ static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
         draw_book_reader(dc);
     } else if (s_world.screen == CP_SCREEN_SIGNAGE) {
         char clock[12];
-        clock_text(clock);
+        cp_ui_clock_text(clock);
         draw_bitmap_text(dc, 8, 22, MU_RGB(0xFFFFFF), clock, 5, 2);
-        draw_str(dc, 73, 29, MU_RGB(0x9FD9E8), "UTC", 3);
+        draw_str(dc, 73, 29, MU_RGB(0x9FD9E8), clock + 6, 3);
         const char *adc = s_hardware.probes[CP_HW_ADC].result;
         char sensor[28];
         snprintf(sensor, sizeof(sensor), "G1 %s", *adc ? adc : "--");
@@ -1831,9 +1831,9 @@ static void draw_ext_settings(const mu_dc_t *dc, const cp_xmb_setting_t *picker)
 static void draw_ext_stage(const mu_dc_t *dc) {
     bool signage = s_world.screen == CP_SCREEN_SIGNAGE;
     char clock[12];
-    clock_text(clock);
+    cp_ui_clock_text(clock);
     draw_bitmap_text(dc, 18, 21, MU_RGB(0xFFFFFF), clock, 5, 4);
-    draw_str(dc, 145, 40, MU_RGB(0x9FD9E8), "UTC", 3);
+    draw_str(dc, 145, 40, MU_RGB(0x9FD9E8), clock + 6, 3);
     if (signage && s_stage) {
         cp_avatar_draw(s_stage, dc);
     } else {
@@ -2263,7 +2263,7 @@ static void poll_2d_avatar(uint64_t now_ms, bool animate) {
         s_notice.level == CP_NOTIFY_NONE) {
         return;
     }
-    s_next_2d_frame = now_ms + (on_external ? 100 : 70);
+    s_next_2d_frame = now_ms + (on_external ? 50 : 70);
     bool playing = s_world.music == CP_MUSIC_PLAYING;
     int bob = 0;
     if (animate && home) {
@@ -2334,7 +2334,7 @@ void cp_ui_poll_avatar(uint64_t now_ms, bool animate) {
                 mu_obj_invalidate(s_screen);
             }
         }
-        s_next_stage_frame = now_ms + (s_world.ext_lcd ? 260 : 125);
+        s_next_stage_frame = now_ms + (s_world.ext_lcd ? 90 : 125);
     }
     mu_unlock();
 }
@@ -2376,7 +2376,7 @@ void cp_ui_poll_scene(uint64_t now_ms, bool animate) {
 #ifdef CONFIG_CLAWPUTER_QEMU
     s_bg_next_ms = now_ms + (s_world.ext_lcd ? 600u : 360u);
 #else
-    s_bg_next_ms = now_ms + (s_world.ext_lcd ? 270u : 125u);
+    s_bg_next_ms = now_ms + (s_world.ext_lcd ? 65u : 125u);
 #endif
     rebuild_scene();
     s_ext_dirty = true;
@@ -2476,7 +2476,8 @@ void cp_ui_sync_music(const cp_ui_music_t *music) {
 void cp_ui_poll_clock(void) {
     time_t now = time(NULL);
     // A cold RTC starts at the Unix epoch until time is set.
-    int minute = now >= 1704067200 ? (int)(now / 60 % (24 * 60)) : -1;
+    const int jst_offset_minutes = 9 * 60;
+    int minute = now >= 1704067200 ? (int)((now / 60 + jst_offset_minutes) % (24 * 60)) : -1;
     if (minute == s_clock_minute || !s_screen || !mu_lock(200)) {
         return;
     }

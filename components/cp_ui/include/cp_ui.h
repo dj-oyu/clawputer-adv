@@ -159,6 +159,7 @@ void cp_ui_sync_hardware(const cp_ui_hardware_t *hardware);
 void cp_ui_sync_wifi(const cp_ui_wifi_t *wifi);
 void cp_ui_sync_books(const cp_ui_books_t *books);
 void cp_ui_poll_clock(void);
+void cp_ui_clock_text(char clock[12]);
 enum { CP_UI_NOTICE_MAX_BYTES = 96 };
 typedef struct {
     cp_notify_level_t level;
@@ -223,6 +224,13 @@ esp_err_t cp_ui_msp2807_open(void);
 void cp_ui_msp2807_close(void);
 bool cp_ui_msp2807_detected(void);
 bool cp_ui_msp2807_claimed(void);
+typedef struct {
+    unsigned write_hz;
+    unsigned frames;
+    unsigned bands;
+    uint64_t spi_us;
+} cp_ui_msp2807_stats_t;
+cp_ui_msp2807_stats_t cp_ui_msp2807_stats(void);
 
 #ifdef __cplusplus
 }

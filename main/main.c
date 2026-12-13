@@ -1178,18 +1178,25 @@ static void handle_line(cp_world_t *w, char *line) {
         json_escape(app->version, version, sizeof(version));
 #ifdef CONFIG_CLAWPUTER_QEMU
         const char *panel = "emulated";
+        const cp_ui_msp2807_stats_t external = {0};
 #else
         const char *panel = "st7789";
+        const cp_ui_msp2807_stats_t external = cp_ui_msp2807_stats();
 #endif
+        char clock[12];
+        cp_ui_clock_text(clock);
         printf("CPJSON:{\"tag\":\"DISPLAY_STATE\",\"version\":\"%s\",\"elf_sha256\":\"%s\","
                "\"transport\":\"%s\","
                "\"panel\":\"%s\",\"display_init\":\"%s\",\"keyboard_init\":\"%s\","
-               "\"ext_lcd\":%s,\"jp_font\":%s,\"brightness\":%u,\"screen\":\"%s\"}\n",
+               "\"ext_lcd\":%s,\"jp_font\":%s,\"brightness\":%u,\"screen\":\"%s\","
+               "\"clock\":\"%s\",\"ext_write_hz\":%u,\"ext_frames\":%u,\"ext_bands\":%u,"
+               "\"ext_spi_us\":%llu}\n",
                version, fingerprint, console_transport, panel, esp_err_to_name(display_init_result),
                esp_err_to_name(keyboard_init_result), w->ext_lcd ? "true" : "false",
                cp_ui_has_jp_font() ? "true" : "false",
                cp_xmb_brightness_percent(selected_setting(w, CP_XMB_PICK_BRIGHTNESS)),
-               screen_name(w->screen));
+               screen_name(w->screen), clock, external.write_hz, external.frames, external.bands,
+               (unsigned long long)external.spi_us);
         fflush(stdout);
         return;
     }
