@@ -78,8 +78,8 @@ static esp_err_t read_panel_status(bool report) {
     if (report) {
         uint8_t id[4] __attribute__((aligned(4))) = {0};
         esp_err_t id_err = esp_lcd_panel_io_rx_param(io, LCD_READ_ID4, id, sizeof(id));
-        ESP_LOGI(TAG, "Panel status 0A=%02x 0C=%02x (%s), D3=%02x %02x %02x %02x (%s)",
-                 mode[0], format[0], esp_err_to_name(err), id[0], id[1], id[2], id[3],
+        ESP_LOGI(TAG, "Panel status 0A=%02x 0C=%02x (%s), D3=%02x %02x %02x %02x (%s)", mode[0],
+                 format[0], esp_err_to_name(err), id[0], id[1], id[2], id[3],
                  esp_err_to_name(id_err));
     }
     if (err != ESP_OK) {
@@ -154,14 +154,22 @@ static esp_err_t init_panel(void) {
         {0xc1, 1, 0, {0x10}},
         {0xc5, 2, 0, {0x3e, 0x28}},
         {0xc7, 1, 0, {0x86}},
-        {LCD_MADCTL, 1, 0, {0x68}}, // landscape, BGR
+        {LCD_MADCTL, 1, 0, {0x68}},       // landscape, BGR
         {LCD_PIXEL_FORMAT, 1, 0, {0x55}}, // RGB565
         {0xb1, 2, 0, {0x00, 0x18}},
         {0xb6, 3, 0, {0x08, 0x82, 0x27}},
         {0xf2, 1, 0, {0x00}},
         {0x26, 1, 0, {0x01}},
-        {0xe0, 15, 0, {0x0f, 0x31, 0x2b, 0x0c, 0x0e, 0x08, 0x4e, 0xf1, 0x37, 0x07, 0x10, 0x03, 0x0e, 0x09, 0x00}},
-        {0xe1, 15, 0, {0x00, 0x0e, 0x14, 0x03, 0x11, 0x07, 0x31, 0xc1, 0x48, 0x08, 0x0f, 0x0c, 0x31, 0x36, 0x0f}},
+        {0xe0,
+         15,
+         0,
+         {0x0f, 0x31, 0x2b, 0x0c, 0x0e, 0x08, 0x4e, 0xf1, 0x37, 0x07, 0x10, 0x03, 0x0e, 0x09,
+          0x00}},
+        {0xe1,
+         15,
+         0,
+         {0x00, 0x0e, 0x14, 0x03, 0x11, 0x07, 0x31, 0xc1, 0x48, 0x08, 0x0f, 0x0c, 0x31, 0x36,
+          0x0f}},
         {LCD_SLEEP_OUT, 0, 150, {0}},
         {LCD_DISPLAY_ON, 0, 30, {0}},
     };
