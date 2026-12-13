@@ -775,7 +775,7 @@
       options: [
         { value: 100, label: '100%', desc: '最大音量' },
         { value: 75,  label: '75%',  desc: '大きめ' },
-        { value: 45,  label: '45%',  desc: '標準' },
+        { value: 60,  label: '60%',  desc: '標準' },
         { value: 20,  label: '20%',  desc: '控えめ BGM' },
         { value: 0,   label: 'MUTE', desc: '消音' },
       ]
@@ -791,6 +791,10 @@
 
   function openSettingEditor(def) {
     const cur = def.get();
+    if (def.key === 'volume' && !def.options.some(o => o.value === cur)) {
+      const options = [...def.options, {value: cur, label: def.format(cur), desc: '現在の音量'}];
+      def = {...def, options: options.sort((a, b) => b.value - a.value)};
+    }
     const found = def.options.findIndex(o => o.value === cur);
     settingPicker.active = def;
     settingPicker.origValue = cur;
@@ -953,7 +957,7 @@
       { title: 'PIN GUARD TEST', desc: 'VERIFY LCD/SD PROTECTION', action: () => runScenario('guard') },
     ];
 
-    const playingName = audio.playing ? TRACKS[audio.trackIdx].name.toUpperCase() : 'SD:/MUSIC FOLDERS';
+    const playingName = audio.playing ? currentSong().toUpperCase() : 'SD:/MUSIC FOLDERS';
     const mediaItems = [
       { title: 'MUSIC', desc: playingName, action: () => openFolderRoot('music') },
       { title: 'BOOKS', desc: 'SD:/BOOKS · EPUB SHELF', action: () => openFolderRoot('books') },
@@ -1494,13 +1498,16 @@
     userWantedPlay: false,
     trackIdx: 0,
     currentFile: 'Midnight XMB.mp3',
-    volume: 0.45,
+    folder: null,
+    volume: 0.6,
     step: 0,
     nextNoteTime: 0,
     level: 0,
     beat: 0,
     posSec: 0,
   };
+
+  function currentSong() { return audio.currentFile.replace(/\.mp3$/i, ''); }
 
   function ensureAudioCtx() {
     if (!audio.ctx) {
@@ -1511,6 +1518,7 @@
   }
 
   function triggerSynthStep(time, track, step) {
+    if (!audio.volume) return;
     const ac = audio.ctx;
     const freq = track.notes[step % track.notes.length];
     const osc = ac.createOscillator();
@@ -1552,6 +1560,11 @@
     audio.beat = Math.max(0, audio.beat - dt * 4.5);
     if (!audio.playing || !audio.ctx) return;
     audio.posSec += dt;
+    if (audio.posSec >= 60 && !stepTrack(1, true)) {
+      audio.posSec = 0;
+      toggleAudio();
+      return;
+    }
     const track = TRACKS[audio.trackIdx];
     const stepDur = 60 / track.bpm / 2;
     while (audio.nextNoteTime < audio.ctx.currentTime + 0.08) {
@@ -1567,8 +1580,8 @@
     if (audio.playing) {
       audio.nextNoteTime = audio.ctx.currentTime + 0.03;
       document.getElementById('btnAudio').textContent = '❚❚ Pause BGM';
-      addLog('AUDIO', `Playing: ${TRACKS[audio.trackIdx].name} (Resident Service)`, 'log-ok');
-      avatarSay(`♪ ${TRACKS[audio.trackIdx].name}`);
+      addLog('AUDIO', `Playing: ${currentSong()} (Resident Service)`, 'log-ok');
+      avatarSay(`♪ ${currentSong()}`);
     } else {
       document.getElementById('btnAudio').textContent = '♪ Play BGM';
       addLog('AUDIO', 'Paused', 'log-sys');
@@ -1577,17 +1590,21 @@
     updateDramUI();
   };
 
-  window.selectTrack = (idx, fileName = null) => {
+  window.selectTrack = (idx, fileName = null, folder = null) => {
+    audio.folder = folder;
+    audio.step = 0;
     audio.trackIdx = (idx + TRACKS.length) % TRACKS.length;
     audio.currentFile = fileName || (TRACKS[audio.trackIdx].name + '.mp3');
     audio.posSec = 0;
     document.getElementById('trackSelect').value = String(audio.trackIdx);
     addLog('AUDIO', `Track -> ${audio.currentFile}`, 'log-sys');
-    if (audio.playing) avatarSay(`♪ ${audio.currentFile.replace(/\.mp3$/i, '')}`, 3.0);
+    if (audio.playing) avatarSay(`♪ ${currentSong()}`, 3.0);
   };
 
   function playTrackEntry(entry) {
     ensureAudioCtx();
+    audio.folder = browserCurrent();
+    audio.step = 0;
     audio.trackIdx = entry.trackIdx;
     audio.currentFile = entry.name;
     audio.posSec = 0;
@@ -1602,7 +1619,28 @@
     updateDramUI();
   }
 
-  function nextTrack() { selectTrack(audio.trackIdx + 1); }
+  function stepTrack(direction, automatic = false) {
+    const folder = audio.folder;
+    if (!folder) {
+      if (automatic && audio.trackIdx === TRACKS.length - 1) return false;
+      selectTrack(audio.trackIdx + direction);
+      return true;
+    }
+    const tracks = folder.entries.filter(entry => entry.type === 'track');
+    const current = tracks.findIndex(entry => entry.name === audio.currentFile);
+    if (current < 0 || tracks.length < 2 || (automatic && current === tracks.length - 1)) return false;
+    const next = tracks[(current + direction + tracks.length) % tracks.length];
+    const visible = browserCurrent();
+    if (visible?.entries === folder.entries && visible.entries[visible.idx] === tracks[current]) {
+      visible.idx = visible.entries.indexOf(next);
+    }
+    selectTrack(next.trackIdx, next.name, folder);
+    return true;
+  }
+
+  function adjustVolume(delta) {
+    audio.volume = Math.max(0, Math.min(100, Math.round(audio.volume * 100) + delta)) / 100;
+  }
 
   function toggleMusicHud() {
     os.musicHud = !os.musicHud;
@@ -1747,6 +1785,7 @@
     ['ArrowLeft', 'LEFT'], ['ArrowRight', 'RIGHT'], ['ArrowUp', 'UP'], ['ArrowDown', 'DOWN'],
     ['Enter', 'ENTER'], ['Escape', 'BACK'], ['Tab', 'TAB'], ['Alt+m', 'MUSIC'], ['Alt+M', 'MUSIC'],
     ['Backspace', 'ERASE'], [' ', 'CHAR 32'], ['n', 'CHAR 110'], ['N', 'CHAR 78'],
+    ['-', 'CHAR 45'], ['=', 'CHAR 61'], ['+', 'CHAR 43'],
     ['F5', 'RUN'], ['Ctrl+Enter', 'RUN'], ['Shift+Enter', 'RUNNEXT'],
     ['Home', 'HOME'], ['End', 'END'], ['PageUp', 'JUMPUP'], ['PageDown', 'JUMPDN'],
     ['Ctrl+ArrowUp', 'JUMPUP'], ['Ctrl+ArrowDown', 'JUMPDN'],
@@ -2114,11 +2153,16 @@
       return;
     }
 
+    const musicShelf = os.screen === 'home' && browser.stack[0]?.label === 'MUSIC';
+    if ((os.musicHud || musicShelf) && ['-', '=', '+'].includes(key)) {
+      adjustVolume(key === '-' ? -5 : 5);
+      return;
+    }
     if (os.musicHud) {
-      if (key === 'ArrowRight') { nextTrack(); return; }
-      if (key === 'ArrowLeft') { selectTrack(audio.trackIdx - 1); return; }
-      if (key === 'ArrowUp') { audio.volume = Math.min(1, audio.volume + 0.1); return; }
-      if (key === 'ArrowDown') { audio.volume = Math.max(0.05, audio.volume - 0.1); return; }
+      if (key === 'ArrowRight') { stepTrack(1); return; }
+      if (key === 'ArrowLeft') { stepTrack(-1); return; }
+      if (key === 'ArrowUp') { adjustVolume(10); return; }
+      if (key === 'ArrowDown') { adjustVolume(-10); return; }
       if (key === 'Enter' || key === ' ') { toggleAudio(); return; }
       if (key === 'Escape') { os.musicHud = false; return; }
     }
@@ -2391,7 +2435,7 @@
       }
     }
     if (musicShortcut || (e.key !== 'F5' && !agentInputFocused && !e.ctrlKey && !e.altKey && !e.metaKey &&
-        (!e.shiftKey || noteKey))) {
+        (!e.shiftKey || noteKey || e.key === '+'))) {
       if (sendFirmwareKey(musicShortcut ? 'Alt+m' : e.key)) {
         e.preventDefault();
         return;
@@ -3054,7 +3098,7 @@
     }
     if (audio.playing) {
       ctx.fillStyle = '#ff9ecb';
-      const tname = TRACKS[audio.trackIdx].name.slice(0, 12);
+      const tname = currentSong().slice(0, 12);
       ctx.fillText(`♪ ${tname}`, 78, 9);
     }
     ctx.fillStyle = os.tlsActive ? '#5ce1e6' : (settings.wifi ? '#8da2cc' : '#ff6b86');
@@ -3117,7 +3161,8 @@
     if (os.catIdx >= cats.length) os.catIdx = 0;
     if (os.itemIdx >= cats[os.catIdx].items.length) os.itemIdx = 0;
 
-    os.catVisual += (os.catIdx - os.catVisual) * 0.22;
+    const wrap = x => x - cats.length * Math.round(x / cats.length);
+    os.catVisual += wrap(os.catIdx - os.catVisual) * 0.22;
     os.itemVisual += (os.itemIdx - os.itemVisual) * 0.25;
 
     const lg = ctx.createLinearGradient(0, 0, 162, 0);
@@ -3127,18 +3172,25 @@
     ctx.fillRect(0, 13, 162, H - 13);
 
     ctx.font = 'bold 8px Consolas, monospace';
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.beginPath();
+    ctx.rect(0, 15, 154, 18);
+    ctx.clip();
     cats.forEach((cat, i) => {
-      const dx = (i - os.catVisual) * 52;
-      const x = 16 + dx;
-      if (x < -40 || x > 158) return;
+      const x = 77 + wrap(i - os.catVisual) * 53;
       const active = i === os.catIdx;
-      ctx.fillStyle = active ? '#ffffff' : 'rgba(185,205,240,0.45)';
+      ctx.fillStyle = active ? '#ffffff' : '#94abc7';
       ctx.fillText(cat.name, x, 28);
       if (active) {
+        const half = ctx.measureText(cat.name).width / 2;
         ctx.fillStyle = '#5ce1e6';
-        ctx.fillRect(x, 31, ctx.measureText(cat.name).width, 1.5);
+        ctx.fillRect(x - half, 31, half * 2, 1);
+        ctx.fillText('‹', x - half - 7, 28);
+        ctx.fillText('›', x + half + 7, 28);
       }
     });
+    ctx.restore();
 
     const items = cats[os.catIdx].items;
     items.forEach((item, j) => {
@@ -3228,7 +3280,9 @@
     const crumb = browser.stack.map(s => s.label).join(' › ');
     ctx.font = 'bold 7.5px Consolas, monospace';
     ctx.fillStyle = '#5ce1e6';
-    ctx.fillText('‹ ' + crumb, 8, 26, 158);
+    const music = browser.stack[0]?.label === 'MUSIC';
+    ctx.fillText('‹ ' + crumb, 8, 26, music ? 97 : 158);
+    if (music) ctx.fillText(`-/+ VOL ${Math.round(audio.volume * 100)}%`, 109, 26, 54);
     ctx.fillStyle = 'rgba(92,225,230,0.35)';
     ctx.fillRect(8, 29, 148, 1);
 
@@ -3487,7 +3541,7 @@
       ctx.fillStyle = '#5ef29d';
       ctx.fillText(`G1: ${hwPins[0].val}`, 12, 74);
       ctx.fillStyle = audio.playing ? '#ff9ecb' : '#7a87a6';
-      ctx.fillText(audio.playing ? `♪ ${audio.currentFile.replace(/\.mp3$/i, '')}` : '♪ —', 12, 92, 160);
+      ctx.fillText(audio.playing ? `♪ ${currentSong()}` : '♪ —', 12, 92, 160);
       ctx.font = '6.5px Consolas, monospace';
       ctx.fillStyle = 'rgba(180,225,255,0.55)';
       ctx.fillText('Tab:Home', 12, H - 5);
@@ -3502,7 +3556,7 @@
     ctx.fillText(`G1 ${hwPins[0].val}`, 8, 46);
     if (audio.playing) {
       ctx.fillStyle = '#ff9ecb';
-      ctx.fillText(`♪ ${audio.currentFile.replace(/\.mp3$/i, '')}`, 8, H - 14, 150);
+      ctx.fillText(`♪ ${currentSong()}`, 8, H - 14, 150);
     }
     ctx.font = '6.5px Consolas, monospace';
     ctx.fillStyle = 'rgba(180,225,255,0.55)';
@@ -3537,7 +3591,7 @@
 
       ctx.font = 'bold 8.5px Consolas, monospace';
       ctx.fillStyle = audio.playing ? '#ff9ecb' : '#7a87a6';
-      ctx.fillText(audio.playing ? `♪ ${audio.currentFile.replace(/\.mp3$/i, '')}` : '♪ —', 10, 98, 165);
+      ctx.fillText(audio.playing ? `♪ ${currentSong()}` : '♪ —', 10, 98, 165);
 
       drawAvatar2D(0.62);
       return;
@@ -3714,6 +3768,24 @@
     drawAvatar2D(0.62);
   }
 
+  const spectrumColors = ['#438dd8', '#409be0', '#3caae4', '#38b7e6', '#37c6e6',
+                          '#3ad2e4', '#45ddde', '#55e6d3', '#6aebca', '#85f1c1'];
+  function drawSpectrum(c, x, bottom, count, spacing, width, height) {
+    const phase = performance.now() * 0.014;
+    for (let i = 0; i < count; i++) {
+      const bin = i * (spectrumColors.length - 1) / (count - 1);
+      const level = (Math.sin(phase + bin) * 0.5 + 0.5) * (0.4 + audio.level);
+      const h = audio.playing ? Math.max(2, Math.round(Math.min(1, level) * height)) : 2;
+      const left = x + Math.round(i * spacing);
+      c.fillStyle = spectrumColors[Math.round(bin)];
+      c.fillRect(left, bottom - h, width, h);
+      if (h > 2) {
+        c.fillStyle = '#baf7e8';
+        c.fillRect(left, bottom - h, width, 1);
+      }
+    }
+  }
+
   function drawMusicOverlay() {
     const targetY = os.musicHud ? 14 : -38;
     os.musicHudY += (targetY - os.musicHudY) * 0.22;
@@ -3725,23 +3797,22 @@
     ctx.fillStyle = 'rgba(14, 18, 32, 0.92)';
     roundRect(8, y, W - 16, 30, 6);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255, 126, 182, 0.7)';
+    ctx.strokeStyle = '#459cac';
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    const tr = TRACKS[audio.trackIdx];
     ctx.font = 'bold 8px Consolas, monospace';
     ctx.fillStyle = '#fff';
-    ctx.fillText(`${audio.playing ? '▶' : '❚❚'} ${tr.name}`, 15, y + 11);
-    ctx.font = '6.5px Consolas, monospace';
-    ctx.fillStyle = '#ff9ecb';
-    ctx.fillText(`${tr.artist}  VOL:${Math.round(audio.volume * 100)}%`, 15, y + 21);
-
-    for (let i = 0; i < 10; i++) {
-      const bh = audio.playing ? Math.max(2, (Math.sin(performance.now() * 0.015 + i * 1.1) * 0.5 + 0.5) * 14 * (0.4 + audio.level)) : 2;
-      ctx.fillStyle = i % 2 === 0 ? '#5ce1e6' : '#ff7eb6';
-      ctx.fillRect(166 + i * 5.5, y + 23 - bh, 3.5, bh);
-    }
+    ctx.fillText(`${audio.playing ? '▶' : '❚❚'} ${currentSong()}`, 15, y + 11, 141);
+    ctx.font = '8px Consolas, monospace';
+    ctx.fillStyle = '#9fd9e8';
+    ctx.fillText('0:' + String(Math.floor(audio.posSec)).padStart(2, '0'), 15, y + 21);
+    ctx.fillStyle = '#5ce1e6';
+    ctx.fillText('↕', 66, y + 21);
+    ctx.fillText('‹  ›', 133, y + 21);
+    ctx.fillStyle = '#fff';
+    ctx.fillText(`VOL ${Math.round(audio.volume * 100)}%`, 76, y + 21);
+    drawSpectrum(ctx, 166, y + 23, 10, 5.5, 3, 17);
 
     const prog = (audio.posSec % 60) / 60;
     ctx.fillStyle = 'rgba(255,255,255,0.14)';
@@ -3948,13 +4019,9 @@
         mctx.fillStyle = 'rgba(12,16,28,0.62)';
         mctx.beginPath(); mctx.roundRect(14, 176, 154, 48, 6); mctx.fill();
         mctx.font = 'bold 9px Consolas, monospace';
-        mctx.fillStyle = '#ff9ecb';
-        mctx.fillText(`♪ ${audio.currentFile.replace(/\.mp3$/i, '')}`, 22, 191, 138);
-        for (let i = 0; i < 16; i++) {
-          const bh = Math.max(2, (Math.sin(t * 14 + i * 0.9) * 0.5 + 0.5) * 20 * (0.4 + audio.level));
-          mctx.fillStyle = i % 2 === 0 ? '#5ce1e6' : '#ff7eb6';
-          mctx.fillRect(22 + i * 8.4, 217 - bh, 5, bh);
-        }
+        mctx.fillStyle = '#9fd9e8';
+        mctx.fillText(`♪ ${currentSong()}`, 22, 191, 138);
+        drawSpectrum(mctx, 22, 217, 16, 8.4, 5, 20);
       }
       if (avatar.bubbleTimer > 0 && avatar.bubble) {
         mctx.font = '10px "Yu Gothic UI", Consolas, monospace';
@@ -4162,13 +4229,9 @@
         mctx.strokeStyle = 'rgba(255,126,182,0.55)';
         mctx.stroke();
         mctx.font = 'bold 9.5px Consolas, monospace';
-        mctx.fillStyle = '#ff9ecb';
-        mctx.fillText(`♪ ${audio.currentFile.replace(/\.mp3$/i, '')}`, 24, 184, 152);
-        for (let i = 0; i < 18; i++) {
-          const bh = Math.max(2, (Math.sin(t * 14 + i * 0.9) * 0.5 + 0.5) * 22 * (0.4 + audio.level));
-          mctx.fillStyle = i % 2 === 0 ? '#5ce1e6' : '#ff7eb6';
-          mctx.fillRect(24 + i * 8.2, 214 - bh, 5, bh);
-        }
+        mctx.fillStyle = '#9fd9e8';
+        mctx.fillText(`♪ ${currentSong()}`, 24, 184, 152);
+        drawSpectrum(mctx, 24, 214, 18, 8.2, 5, 22);
       }
 
       if (avatar.bubbleTimer > 0 && avatar.bubble) {
