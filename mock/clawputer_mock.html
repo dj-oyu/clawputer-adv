@@ -220,6 +220,10 @@
     border-radius: 3px;
     color: var(--accent);
   }
+  .keycap kbd.key-fn { background: #bd3619; color: #fff; }
+  .keycap kbd.key-opt { background: #38d49c; color: #101810; }
+  .keycap kbd.key-ok { background: #141414; color: #fff; }
+  .keycap kbd.key-arrow { color: #ff743b; }
   .keycap:active {
     transform: translateY(1px);
     border-bottom-width: 2px;
@@ -427,17 +431,17 @@
       </div>
 
       <div class="keypad-bar">
-        <button class="keycap" onclick="dispatchKey('ArrowLeft')"><kbd>←</kbd> Left</button>
-        <button class="keycap" onclick="dispatchKey('ArrowUp')"><kbd>↑</kbd> Up</button>
-        <button class="keycap" onclick="dispatchKey('ArrowDown')"><kbd>↓</kbd> Down</button>
-        <button class="keycap" onclick="dispatchKey('ArrowRight')"><kbd>→</kbd> Right</button>
-        <button class="keycap" onclick="dispatchKey('Enter')"><kbd>Enter</kbd> Open</button>
-        <button class="keycap" onclick="dispatchKey('Escape')"><kbd>Esc</kbd> Back</button>
-        <button class="keycap" onclick="dispatchKey('Alt+m')"><kbd>Alt+M</kbd> Music HUD</button>
+        <button class="keycap" onclick="dispatchKey('ArrowLeft')"><kbd class="key-arrow">←</kbd> Left</button>
+        <button class="keycap" onclick="dispatchKey('ArrowUp')"><kbd class="key-arrow">↑</kbd> Up</button>
+        <button class="keycap" onclick="dispatchKey('ArrowDown')"><kbd class="key-arrow">↓</kbd> Down</button>
+        <button class="keycap" onclick="dispatchKey('ArrowRight')"><kbd class="key-arrow">→</kbd> Right</button>
+        <button class="keycap" onclick="dispatchKey('Enter')"><kbd class="key-ok">↩</kbd> Open</button>
+        <button class="keycap" onclick="dispatchKey('Escape')"><kbd class="key-fn">esc</kbd> Back</button>
+        <button class="keycap" onclick="dispatchKey('Alt+m')" title="Browser shortcut: Alt+M"><kbd class="key-opt">opt</kbd>+M Music HUD</button>
         <button class="keycap" onclick="dispatchKey('Tab')"><kbd>Tab</kbd> Signage (3D)</button>
         <button class="keycap" onclick="pokeAvatar()"><kbd>Space</kbd> Poke Avatar</button>
         <button class="keycap" onclick="runNoteCell(false)"><kbd>F5</kbd> Run</button>
-        <button class="keycap" onclick="runNoteCell(true)"><kbd>⇧+↵</kbd> Run+Next</button>
+        <button class="keycap" onclick="runNoteCell(true)" title="Browser shortcut: Shift+Enter"><kbd class="key-fn">fn</kbd>+<kbd class="key-ok">↩</kbd> Run+Next</button>
         <button class="keycap" onclick="shareNoteToAI()"><kbd>Ctrl+A</kbd> Share→AI</button>
       </div>
     </div>
@@ -3387,6 +3391,24 @@
     return rows;
   }
 
+  function drawNoteHints() {
+    ctx.font = '7px Consolas, monospace';
+    let x = 6;
+    const y = H - 4;
+    for (const [label, bg] of [
+      ['F5:Run  '], ['fn', '#bd3619'], ['+'], ['↩', '#141414'], [':Next  ^A:→AI'],
+    ]) {
+      const width = Math.ceil(ctx.measureText(label).width);
+      if (bg) {
+        ctx.fillStyle = bg;
+        ctx.fillRect(x, y - 7, width + 4, 9);
+      }
+      ctx.fillStyle = bg ? '#fff' : '#9fb2d6';
+      ctx.fillText(label, x + (bg ? 2 : 0), y);
+      x += width + (bg ? 4 : 0);
+    }
+  }
+
   function drawNoteEditor() {
     const n = getActiveNote();
     os.noteCell = Math.max(0, Math.min(n.cells.length - 1, os.noteCell));
@@ -3454,9 +3476,7 @@
         ctx.fillText(cell.output, ax, oy + 10.5, W - ax - 54);
       }
 
-      ctx.font = '6.5px Consolas, monospace';
-      ctx.fillStyle = 'rgba(155,175,210,0.65)';
-      ctx.fillText('F5:Run  ⇧+↵:Next  ^A:→AI', 6, H - 3.5);
+      drawNoteHints();
       drawAvatar2D(0.62);
       return;
     }
@@ -3521,9 +3541,7 @@
     });
 
     drawAvatar2D(0.62);
-    ctx.font = '6.5px Consolas, monospace';
-    ctx.fillStyle = 'rgba(155,175,210,0.65)';
-    ctx.fillText('F5:Run  ⇧+↵:Next  ^A:→AI', 6, H - 3.5);
+    drawNoteHints();
   }
 
   function drawStage3DOverlay() {

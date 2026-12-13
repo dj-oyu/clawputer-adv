@@ -194,24 +194,25 @@ static const uint8_t *glyph5x7(char ch) {
     }
 }
 
+static void draw_bitmap_glyph(const mu_dc_t *dc, int x, int y, mu_color_t color,
+                              const uint8_t glyph[5], int scale) {
+    for (int col = 0; col < 5; col++) {
+        for (int row = 0; row < 7; row++) {
+            if (glyph[col] & (1u << row)) {
+                mu_area_t px = mu_rect(x + col * scale, y + row * scale, scale, scale);
+                mu_fill(dc, &px, color);
+            }
+        }
+    }
+}
+
 static void draw_bitmap_text(const mu_dc_t *dc, int x, int y, mu_color_t col, const char *s,
                              int max_chars, int scale) {
     if (y + 7 * scale <= dc->clip.y1 || y > dc->clip.y2) {
         return;
     }
-    int cx = x;
     for (int i = 0; s && s[i] != '\0' && i < max_chars; i++) {
-        const uint8_t *g = glyph5x7(s[i]);
-        for (int col_i = 0; col_i < 5; col_i++) {
-            uint8_t bits = g[col_i];
-            for (int row_i = 0; row_i < 7; row_i++) {
-                if (bits & (1u << row_i)) {
-                    mu_area_t px = mu_rect(cx + col_i * scale, y + row_i * scale, scale, scale);
-                    mu_fill(dc, &px, col);
-                }
-            }
-        }
-        cx += 6 * scale;
+        draw_bitmap_glyph(dc, x + i * 6 * scale, y, col, glyph5x7(s[i]), scale);
     }
 }
 
@@ -220,35 +221,88 @@ static void draw_str(const mu_dc_t *dc, int x, int y, mu_color_t col, const char
     draw_bitmap_text(dc, x, y, col, s, max_chars, 1);
 }
 
+enum {
+    CP_KEYCAP_RED = 0xbd3619,
+    CP_KEYCAP_BLUE = 0x285c91,
+    CP_KEYCAP_GREEN = 0x38d49c,
+    CP_KEYCAP_ARROW = 0xff743b,
+};
+
+static const uint8_t *keycap_glyph(char ch) {
+    static const uint8_t lower[][5] = {
+        {0x20, 0x54, 0x54, 0x54, 0x78}, // a
+        {0x38, 0x44, 0x44, 0x44, 0x20}, // c
+        {0x38, 0x44, 0x44, 0x48, 0x7f}, // d
+        {0x38, 0x54, 0x54, 0x54, 0x18}, // e
+        {0x08, 0x7e, 0x09, 0x01, 0x02}, // f
+        {0x00, 0x41, 0x7f, 0x40, 0x00}, // l
+        {0x7c, 0x08, 0x04, 0x04, 0x78}, // n
+        {0x38, 0x44, 0x44, 0x44, 0x38}, // o
+        {0x7c, 0x14, 0x14, 0x14, 0x08}, // p
+        {0x48, 0x54, 0x54, 0x54, 0x20}, // s
+        {0x04, 0x3f, 0x44, 0x40, 0x20}, // t
+    };
+    static const char letters[] = "acdeflnopst";
+    const char *match = strchr(letters, ch);
+    return match ? lower[match - letters] : glyph5x7(ch);
+}
+
 static void draw_key_hint(const mu_dc_t *dc, int x, int y, mu_color_t color, const char *text) {
     static const uint16_t enter[7] = {0x000, 0x180, 0x184, 0x186, 0x1ff, 0x006, 0x004};
-    static const uint16_t shift[7] = {0x010, 0x028, 0x044, 0x082, 0x1c7, 0x044, 0x07c};
-    if (y + 7 <= dc->clip.y1 || y > dc->clip.y2) {
+    static const struct {
+        const char *word;
+        const char *label; // NULL uses the return arrow.
+        uint32_t bg;
+        uint32_t fg;
+    } keys[] = {
+        {"ENTER", NULL, 0x141414, 0xffffff},       {"FN", "fn", CP_KEYCAP_RED, 0xffffff},
+        {"ESC", "esc", CP_KEYCAP_RED, 0xffffff},   {"DEL", "del", CP_KEYCAP_RED, 0xffffff},
+        {"AA", "Aa", CP_KEYCAP_BLUE, 0xffffff},    {"SHIFT", "Aa", CP_KEYCAP_BLUE, 0xffffff},
+        {"OPT", "opt", CP_KEYCAP_GREEN, 0x101810},
+    };
+    if (y + 8 <= dc->clip.y1 || y - 1 > dc->clip.y2) {
         return;
     }
-    while (*text && x + 5 < CP_UI_WIDTH - 8) {
-        const uint16_t *rows = NULL;
-        if (strncmp(text, "ENTER:", 6) == 0 || strncmp(text, "ENTER TO ", 9) == 0) {
-            rows = enter;
-        } else if (strncmp(text, "SHIFT+", 6) == 0) {
-            rows = shift;
-        }
-        if (rows) {
-            if (x + 10 >= CP_UI_WIDTH - 8) {
-                break;
-            }
-            for (int row = 0; row < 7; row++) {
-                for (int col = 0; col < 9; col++) {
-                    if (rows[row] & (1u << col)) {
-                        mu_area_t pixel = mu_rect(x + 1 + col, y + row, 1, 1);
-                        mu_fill(dc, &pixel, color);
+    const int right = CP_UI_WIDTH - 8;
+    const char *cursor = text;
+    while (*cursor && x + 5 < right) {
+        bool drawn = false;
+        if (cursor == text || strchr(" +/", cursor[-1])) {
+            for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+                const size_t len = strlen(keys[i].word);
+                if (strncmp(cursor, keys[i].word, len) || !strchr(" +/:", cursor[len])) {
+                    continue;
+                }
+                const char *label = keys[i].label;
+                int width = label ? (int)strlen(label) * 6 + 1 : 11;
+                if (x + width > right) {
+                    return;
+                }
+                mu_area_t badge = mu_rect(x, y - 1, width, 9);
+                mu_fill(dc, &badge, MU_RGB(keys[i].bg));
+                const mu_color_t ink = MU_RGB(keys[i].fg);
+                if (label) {
+                    for (int j = 0; label[j]; j++) {
+                        draw_bitmap_glyph(dc, x + 1 + j * 6, y, ink, keycap_glyph(label[j]), 1);
+                    }
+                } else {
+                    for (int row = 0; row < 7; row++) {
+                        for (int col = 0; col < 9; col++) {
+                            if (enter[row] & (1u << col)) {
+                                mu_area_t pixel = mu_rect(x + col + 1, y + row, 1, 1);
+                                mu_fill(dc, &pixel, ink);
+                            }
+                        }
                     }
                 }
+                x += width + 1;
+                cursor += len;
+                drawn = true;
+                break;
             }
-            x += 11;
-            text += 5;
-        } else {
-            draw_bitmap_text(dc, x, y, color, text++, 1, 1);
+        }
+        if (!drawn) {
+            draw_bitmap_text(dc, x, y, color, cursor++, 1, 1);
             x += 6;
         }
     }
@@ -547,9 +601,9 @@ static void draw_home_xmb(const mu_dc_t *dc) {
         int left = 77 - half, right = 77 + half;
         const char *before = cp_xmb_categories[prev].name;
         draw_str(dc, left - 12 - 6 * (int)strlen(before), 21, MU_RGB(0x94ABC7), before, 8);
-        draw_chevron(dc, left - 9, 24, -1, MU_RGB(0x5CE1E6));
+        draw_chevron(dc, left - 9, 24, -1, MU_RGB(CP_KEYCAP_ARROW));
         draw_str(dc, left, 21, MU_RGB(0xFFFFFF), category->name, 8);
-        draw_chevron(dc, right + 6, 24, 1, MU_RGB(0x5CE1E6));
+        draw_chevron(dc, right + 6, 24, 1, MU_RGB(CP_KEYCAP_ARROW));
         draw_str(dc, right + 12, 21, MU_RGB(0x94ABC7), cp_xmb_categories[next].name, 8);
         mu_hline(dc, left, right - 2, 31, MU_RGB(0x5CE1E6));
     }
@@ -604,7 +658,7 @@ static void draw_home_xmb(const mu_dc_t *dc) {
         }
         draw_str(dc, 15, y, selected ? MU_RGB(0xFFFFFF) : MU_RGB(0x9FB2D6), item->title, 20);
     }
-    draw_str(dc, 8, 122, MU_RGB(0x8192AE), "TAB:SIGNAGE OPT+M:MUSIC", 23);
+    draw_key_hint(dc, 8, 122, MU_RGB(0x8192AE), "TAB:SIGNAGE OPT+M:MUSIC");
 }
 
 static const char *zclaw_item_detail(const cp_xmb_item_t *item) {
@@ -756,8 +810,8 @@ static void draw_music_hud(const mu_dc_t *dc, cp_music_state_t music) {
         snprintf(detail, sizeof(detail), "VOL %u%%", (unsigned)s_music.volume);
         draw_str(dc, 76, y + 15, MU_RGB(0xFFFFFF), detail, 8);
         if (s_music.selected) {
-            draw_chevron(dc, 133, y + 18, -1, MU_RGB(0x5CE1E6));
-            draw_chevron(dc, 151, y + 18, 1, MU_RGB(0x5CE1E6));
+            draw_chevron(dc, 133, y + 18, -1, MU_RGB(CP_KEYCAP_ARROW));
+            draw_chevron(dc, 151, y + 18, 1, MU_RGB(CP_KEYCAP_ARROW));
         }
     }
     if (s_music.selected) {
@@ -1334,7 +1388,7 @@ static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
         const char *mode_lbl = (s_ime.mode == SKK_MODE_KATA) ? "ア" : "あ";
         draw_text_utf8(dc, 162, 1, false, MU_RGB(0xFFD166), s_has_ttf ? mode_lbl : "JP", 2);
     } else if (s_world.screen == CP_SCREEN_NOTE) {
-        draw_str(dc, 148, 3, MU_RGB(0x9FB2D6), "OPT+J", 5);
+        draw_key_hint(dc, 148, 3, MU_RGB(0x9FB2D6), "OPT+J");
     }
 
     char dram_lbl[16];
@@ -1434,13 +1488,9 @@ static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
         }
         if (!show_ime && s_note.cursor < s_note.count) {
             bool code = cp_note_is_code_cell(&s_note.cells[s_note.cursor]);
-#ifdef CONFIG_CLAWPUTER_QEMU
-            const char *run_help = "CTRL+ENTER:RUN  SHIFT+ENTER:NEXT";
-#else
-            const char *run_help = "CTRL+ENTER:RUN  FN+ENTER:NEXT";
-#endif
             draw_key_hint(dc, 6, 123, MU_RGB(0x9FB2D6),
-                          code ? run_help : "UP/DN:CELL CTRL+S:SAVE ESC:BACK");
+                          code ? "CTRL+ENTER:RUN  FN+ENTER:NEXT  DEL:ERASE"
+                               : "UP/DN:CELL CTRL+S:SAVE ESC:BACK");
         }
         if (show_ime) {
             mu_area_t bar_ime = mu_rect(6, 104, 192, 28);
