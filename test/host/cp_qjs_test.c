@@ -232,15 +232,15 @@ static void test_gpio_config_get_set_and_guard_policies(void) {
     ok =
         cp_qjs_eval(&w, CP_QJS_AGENT,
                     "const p = esp.pins();"
-                    "[p.reserved.ext_lcd.join('/'),p.ext.includes(5),gpio.isReserved(6)].join(',')",
+                    "[p.reserved.ext_lcd.join('/'),p.ext.includes(4),gpio.isReserved(6)].join(',')",
                     &opts, &r);
-    bool metadata_matches = ok && strcmp(r.value, "3/5/6,false,true") == 0;
-    ok = cp_qjs_eval(&w, CP_QJS_AGENT, "gpio.set(5, 1)", &opts, &r);
+    bool metadata_matches = ok && strcmp(r.value, "3/4/5/6,false,true") == 0;
+    ok = cp_qjs_eval(&w, CP_QJS_AGENT, "gpio.set(4, 1)", &opts, &r);
     cp_qjs_reserve_ext_lcd_pins(false);
     CHECK(metadata_matches, "LCD lease is reflected in QuickJS pin lists");
     CHECK(!ok && strstr(r.error, "EACCES") != NULL && hw.last_set_pin == 1,
-          "leased LCD chip select is protected");
-    CHECK(!cp_qjs_is_internal_pin(5), "an unleased EXT pin is available");
+          "leased LCD backlight is protected");
+    CHECK(!cp_qjs_is_internal_pin(4), "an unleased EXT pin is available");
 
     /* READ_ONLY allows gpio.get + adc.readMv, blocks gpio.config / gpio.set */
     CHECK(cp_apply(&w, (cp_event_t){CP_EV_SET_GUARD, (int)CP_GUARD_READ_ONLY, 0}), "set READ_ONLY");

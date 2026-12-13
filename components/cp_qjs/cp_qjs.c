@@ -398,6 +398,7 @@ void cp_qjs_reserve_ext_lcd_pins(bool reserved) { ext_lcd_pins_reserved = reserv
 bool cp_qjs_is_internal_pin(int pin) {
     switch (pin) {
     case CP_EXT_LCD_RESET_GPIO:
+    case CP_EXT_LCD_BL_GPIO:
     case CP_EXT_LCD_CS_GPIO:
     case CP_EXT_LCD_DC_GPIO:
         return ext_lcd_pins_reserved;
@@ -830,8 +831,8 @@ static JSValue js_esp_pins(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     static const int KB_PINS[] = {8, 9, 11, 13, 15};
     static const int I2S_PINS[] = {41, 42, 43, 46};
     static const int USB_PINS[] = {19, 20};
-    static const int EXT_LCD_PINS[] = {CP_EXT_LCD_RESET_GPIO, CP_EXT_LCD_CS_GPIO,
-                                       CP_EXT_LCD_DC_GPIO};
+    static const int EXT_LCD_PINS[] = {CP_EXT_LCD_RESET_GPIO, CP_EXT_LCD_BL_GPIO,
+                                       CP_EXT_LCD_CS_GPIO, CP_EXT_LCD_DC_GPIO};
     int available[sizeof(EXT_PINS) / sizeof(EXT_PINS[0])];
     size_t available_count = 0;
     for (size_t i = 0; i < sizeof(EXT_PINS) / sizeof(EXT_PINS[0]); i++) {

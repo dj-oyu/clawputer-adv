@@ -9,7 +9,12 @@ extern "C" {
 
 // Constants mirroring spec/clawputer.qnt
 #define CP_DRAM_LIMIT_KB 334
-enum { CP_EXT_LCD_RESET_GPIO = 3, CP_EXT_LCD_CS_GPIO = 5, CP_EXT_LCD_DC_GPIO = 6 };
+enum {
+    CP_EXT_LCD_RESET_GPIO = 3,
+    CP_EXT_LCD_BL_GPIO = 4,
+    CP_EXT_LCD_CS_GPIO = 5,
+    CP_EXT_LCD_DC_GPIO = 6,
+};
 #define CP_MAX_ENDPOINTS 8
 #define CP_MAX_PROBES 4
 #define CP_MAX_NOTE_CELLS 32
