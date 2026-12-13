@@ -18,7 +18,7 @@ static const cp_xmb_item_t hardware[] = {
 static const cp_xmb_item_t media[] = {
     {.title = "MUSIC", .description = "SD:/MUSIC FOLDERS", .action = CP_XMB_OPEN_MUSIC},
     {.title = "BOOKS", .description = "SD:/BOOKS EPUB SHELF", .action = CP_XMB_OPEN_BOOKS},
-    {"NOTES", "SD:/NOTES", CP_XMB_OPEN_SCREEN, CP_EV_OPEN_NOTE},
+    {"NOTES", "DEVICE / SD", CP_XMB_OPEN_SCREEN, CP_EV_OPEN_NOTE},
 };
 
 static const cp_xmb_item_t settings[] = {

@@ -34,9 +34,11 @@
 #include "cp_keyboard.h"
 #endif
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static esp_err_t display_init_result = ESP_ERR_INVALID_STATE;
 static esp_err_t keyboard_init_result = ESP_ERR_INVALID_STATE;
@@ -243,46 +245,48 @@ static void emit_state(const char *tag, bool applied, const cp_world_t *w) {
     cp_ui_scene_status_t backdrop = cp_ui_scene_status();
     const cp_ui_books_t *books = cp_books_state();
     const cp_ui_music_t *music = cp_music_state();
-    int len =
-        snprintf(out, sizeof(out),
-                 "CPJSON:{\"tag\":\"%s\",\"applied\":%s,\"safety\":%s,"
-                 "\"heap_free\":%u,\"heap_largest\":%u,\"model_dram_kb\":%d,"
-                 "\"screen\":\"%s\",\"ext_lcd\":%s,\"scene\":\"%s\","
-                 "\"bg_scene\":\"%s\",\"bg_quiet\":%u,\"bg_phase_ms\":%u,"
-                 "\"avatar_3d\":%s,\"avatar_bytes\":%u,"
-                 "\"xmb_category\":%d,\"xmb_item\":%d,"
-                 "\"book_shelf\":%s,\"book_page\":%u,\"book_total\":%u,\"book_progress\":%u,"
-                 "\"music_shelf\":%s,\"music_selected\":%s,\"music_ms\":%u,\"music_volume\":%u,"
-                 "\"wifi_on\":%s,\"wifi_connected\":%s,\"wifi_menu\":%s,\"wifi_text\":%s,"
-                 "\"wifi_saved\":%s,\"endpoint_text\":%s,"
-                 "\"brightness\":%u,\"brightness_saved\":%u,"
-                 "\"time_auto\":%s,\"time_auto_preview\":%s,\"sntp_active\":%s,"
-                 "\"music\":\"%s\",\"music_hud\":%s,"
-                 "\"guard\":\"%s\",\"endpoints\":%d,\"active_ep\":%d,"
-                 "\"note_cells\":%d,\"note_cursor\":%d,\"probes\":%d,"
-                 "\"tls\":%s,\"qjs\":%d,\"pin_blocked\":%d,"
-                 "\"jp_font\":%s,\"lfs_ready\":%s,\"ime_on\":%s}\n",
-                 tag, applied ? "true" : "false", cp_safety_ok(w) ? "true" : "false",
-                 (unsigned)free_b, (unsigned)largest_b, cp_dram_used_kb(w), screen_name(w->screen),
-                 w->ext_lcd ? "true" : "false", scene_name(w->scene), scene_name(backdrop.scene),
-                 (unsigned)backdrop.quiet, (unsigned)backdrop.phase_ms,
-                 avatar_bytes ? "true" : "false", (unsigned)avatar_bytes, g_xmb.category,
-                 g_xmb.item, books->shelf && !books->music ? "true" : "false", books->page,
-                 books->total, books->progress, books->shelf && books->music ? "true" : "false",
-                 music->selected ? "true" : "false", (unsigned)cp_music_position_ms(),
-                 (unsigned)music->volume, w->wifi_on ? "true" : "false",
-                 w->wifi_connected ? "true" : "false", cp_wifi_menu_visible() ? "true" : "false",
-                 cp_wifi_menu_text() ? "true" : "false", cp_wifi_remembered() ? "true" : "false",
-                 cp_endpoint_menu_text() ? "true" : "false",
-                 cp_xmb_brightness_percent(selected_setting(w, CP_XMB_PICK_BRIGHTNESS)),
-                 cp_xmb_brightness_percent(g_xmb.brightness), g_xmb.time_manual ? "false" : "true",
-                 selected_setting(w, CP_XMB_PICK_TIME) ? "false" : "true",
-                 cp_net_time_sync_active() ? "true" : "false", music_name(w->music),
-                 w->music_hud ? "true" : "false", guard_name(w->guard), w->endpoints_count,
-                 w->active_endpoint, w->note_cells, w->note_cursor, w->probes_active,
-                 w->tls_active ? "true" : "false", (int)w->qjs, w->pin_blocked_count,
-                 cp_ui_has_jp_font() ? "true" : "false", cp_storage_ready() ? "true" : "false",
-                 ime_on(&g_ime) ? "true" : "false");
+    int len = snprintf(
+        out, sizeof(out),
+        "CPJSON:{\"tag\":\"%s\",\"applied\":%s,\"safety\":%s,"
+        "\"heap_free\":%u,\"heap_largest\":%u,\"model_dram_kb\":%d,"
+        "\"screen\":\"%s\",\"ext_lcd\":%s,\"scene\":\"%s\","
+        "\"bg_scene\":\"%s\",\"bg_quiet\":%u,\"bg_phase_ms\":%u,"
+        "\"avatar_3d\":%s,\"avatar_bytes\":%u,"
+        "\"xmb_category\":%d,\"xmb_item\":%d,"
+        "\"book_shelf\":%s,\"book_page\":%u,\"book_total\":%u,\"book_progress\":%u,"
+        "\"notes_shelf\":%s,\"notes_sd\":%s,\"notes_rows\":%u,"
+        "\"music_shelf\":%s,\"music_selected\":%s,\"music_ms\":%u,\"music_volume\":%u,"
+        "\"wifi_on\":%s,\"wifi_connected\":%s,\"wifi_menu\":%s,\"wifi_text\":%s,"
+        "\"wifi_saved\":%s,\"endpoint_text\":%s,"
+        "\"brightness\":%u,\"brightness_saved\":%u,"
+        "\"time_auto\":%s,\"time_auto_preview\":%s,\"sntp_active\":%s,"
+        "\"music\":\"%s\",\"music_hud\":%s,"
+        "\"guard\":\"%s\",\"endpoints\":%d,\"active_ep\":%d,"
+        "\"note_cells\":%d,\"note_cursor\":%d,\"probes\":%d,"
+        "\"tls\":%s,\"qjs\":%d,\"pin_blocked\":%d,"
+        "\"jp_font\":%s,\"lfs_ready\":%s,\"ime_on\":%s}\n",
+        tag, applied ? "true" : "false", cp_safety_ok(w) ? "true" : "false", (unsigned)free_b,
+        (unsigned)largest_b, cp_dram_used_kb(w), screen_name(w->screen),
+        w->ext_lcd ? "true" : "false", scene_name(w->scene), scene_name(backdrop.scene),
+        (unsigned)backdrop.quiet, (unsigned)backdrop.phase_ms, avatar_bytes ? "true" : "false",
+        (unsigned)avatar_bytes, g_xmb.category, g_xmb.item,
+        books->shelf && !books->music && !books->notes ? "true" : "false", books->page,
+        books->total, books->progress, books->shelf && books->notes ? "true" : "false",
+        cp_media_notes_on_sd() ? "true" : "false", books->notes ? books->rows : 0u,
+        books->shelf && books->music ? "true" : "false", music->selected ? "true" : "false",
+        (unsigned)cp_music_position_ms(), (unsigned)music->volume, w->wifi_on ? "true" : "false",
+        w->wifi_connected ? "true" : "false", cp_wifi_menu_visible() ? "true" : "false",
+        cp_wifi_menu_text() ? "true" : "false", cp_wifi_remembered() ? "true" : "false",
+        cp_endpoint_menu_text() ? "true" : "false",
+        cp_xmb_brightness_percent(selected_setting(w, CP_XMB_PICK_BRIGHTNESS)),
+        cp_xmb_brightness_percent(g_xmb.brightness), g_xmb.time_manual ? "false" : "true",
+        selected_setting(w, CP_XMB_PICK_TIME) ? "false" : "true",
+        cp_net_time_sync_active() ? "true" : "false", music_name(w->music),
+        w->music_hud ? "true" : "false", guard_name(w->guard), w->endpoints_count,
+        w->active_endpoint, w->note_cells, w->note_cursor, w->probes_active,
+        w->tls_active ? "true" : "false", (int)w->qjs, w->pin_blocked_count,
+        cp_ui_has_jp_font() ? "true" : "false", cp_storage_ready() ? "true" : "false",
+        ime_on(&g_ime) ? "true" : "false");
     if (len > 0) {
         printf("%s", out);
         fflush(stdout);
@@ -852,6 +856,60 @@ static bool save_note(cp_world_t *w, const char *path, bool keyboard) {
     return ok;
 }
 
+static bool sd_note_destination(const char *path, char *destination, size_t size) {
+    const char *base = strrchr(path, '/') + 1;
+    const size_t stem = (size_t)(strrchr(base, '.') - base);
+    for (unsigned suffix = 1; suffix <= 99; suffix++) {
+        char name[32];
+        snprintf(name, sizeof(name), "sd-%.*s-%u", (int)(stem > 23 ? 23 : stem), base, suffix);
+        if (!cp_storage_note_path(name, destination, size)) {
+            return false;
+        }
+        struct stat info;
+        if (stat(destination, &info) != 0) {
+            return errno == ENOENT;
+        }
+    }
+    return false;
+}
+
+static bool open_note_from_shelf(cp_world_t *w, const char *path, bool from_sd) {
+    const cp_event_t enter = {CP_EV_OPEN_NOTE, 0, 0};
+    if (!cp_can(w, enter) || !cp_storage_ready()) {
+        return false;
+    }
+    if ((g_note.dirty || g_note.save_failed) && !save_note(w, g_note_path, true)) {
+        return false;
+    }
+    char destination[sizeof(g_note_path)];
+    if (from_sd) {
+        if (!sd_note_destination(path, destination, sizeof(destination))) {
+            return false;
+        }
+    } else {
+        if (strlen(path) >= sizeof(destination)) {
+            return false;
+        }
+        memcpy(destination, path, strlen(path) + 1);
+    }
+
+    if (!cp_note_load_file(&g_note, w, path)) {
+        struct stat info;
+        if (from_sd || strcmp(path, CP_STORAGE_NOTES_DIR "/default.cpnote") ||
+            stat(path, &info) == 0 || errno != ENOENT) {
+            return false;
+        }
+        cp_note_init(&g_note);
+        w->note_cells = g_note.count;
+        w->note_cursor = g_note.cursor;
+    }
+    memcpy(g_note_path, destination, strlen(destination) + 1);
+    if (from_sd) {
+        cp_ui_notify(CP_NOTIFY_INFO, "SD EDITS SAVE TO DEVICE");
+    }
+    return cp_apply(w, enter);
+}
+
 static bool note_has_preedit(void) {
     size_t length = 0;
     ime_preedit(&g_ime, &length);
@@ -1021,7 +1079,7 @@ static bool handle_key(cp_world_t *w, cp_key_event_t event) {
         if ((books->shelf && w->screen == CP_SCREEN_HOME) ||
             (books->reading && w->screen == CP_SCREEN_EPUB)) {
             cp_screen_t previous_screen = w->screen;
-            bool handled = cp_books_key(w, key);
+            bool handled = cp_books_key(w, key, open_note_from_shelf);
             if (handled || w->screen != previous_screen) {
                 sync_watch_world(w);
             }
@@ -1046,6 +1104,9 @@ static bool handle_key(cp_world_t *w, cp_key_event_t event) {
         }
         bool was_note = w->screen == CP_SCREEN_NOTE;
         bool applied = apply_ui_event(w, CP_EV_GO_BACK);
+        if (applied && was_note) {
+            cp_media_leave_note();
+        }
         if (applied && was_note && ime_on(&g_ime)) {
             ime_set_on(&g_ime, false);
             sync_ime_to_ui();
@@ -1069,6 +1130,11 @@ static bool handle_key(cp_world_t *w, cp_key_event_t event) {
     }
     if (item->action == CP_XMB_OPEN_BOOKS && w->setting_edit == CP_EDIT_NONE) {
         cp_books_open_shelf();
+        return true;
+    }
+    if (item->action == CP_XMB_OPEN_SCREEN && item->open_event == CP_EV_OPEN_NOTE &&
+        cp_can(w, (cp_event_t){CP_EV_OPEN_NOTE, 0, 0})) {
+        cp_media_open_notes();
         return true;
     }
     if (item->action == CP_XMB_OPEN_MUSIC && w->setting_edit == CP_EDIT_NONE) {
@@ -1445,6 +1511,17 @@ static void handle_line(cp_world_t *w, char *line) {
         fflush(stdout);
         return;
     }
+    if (strcmp(cmd, "NOTES_LIST") == 0) {
+        bool ok = w->screen == CP_SCREEN_HOME && w->setting_edit == CP_EDIT_NONE;
+        if (ok) {
+            cp_media_open_notes();
+            if (n >= 2 && a0 == 1) {
+                ok = cp_media_open_notes_sd();
+            }
+        }
+        emit_state("NOTES_LIST", ok, w);
+        return;
+    }
     if (strcmp(cmd, "NOTE_LOAD") == 0) {
         char name[32] = "default";
         (void)sscanf(line, "%*31s %31s", name);
@@ -1583,10 +1660,12 @@ static void handle_line(cp_world_t *w, char *line) {
             } else {
                 ok = cp_apply(w, ev);
             }
-            if (ok && cp_books_visible() &&
-                (ev.kind == CP_EV_GO_BACK || ev.kind == CP_EV_OPEN_EPUB ||
-                 (w->screen != CP_SCREEN_HOME && w->screen != CP_SCREEN_EPUB &&
-                  w->screen != CP_SCREEN_SIGNAGE))) {
+            if (ok && ev.kind == CP_EV_GO_BACK && cp_media_note_editor()) {
+                cp_media_leave_note();
+            } else if (ok && cp_books_visible() &&
+                       (ev.kind == CP_EV_GO_BACK || ev.kind == CP_EV_OPEN_EPUB ||
+                        (w->screen != CP_SCREEN_HOME && w->screen != CP_SCREEN_EPUB &&
+                         w->screen != CP_SCREEN_SIGNAGE))) {
                 cp_books_close();
             }
             if (w->screen != CP_SCREEN_HOME && w->screen != CP_SCREEN_SIGNAGE &&

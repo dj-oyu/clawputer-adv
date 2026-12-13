@@ -109,6 +109,7 @@ enum { CP_BOOK_SHELF_ROWS = 4, CP_BOOK_TEXT_ROWS = 7, CP_BOOK_LINE_CAP = 101 };
 typedef struct {
     bool shelf;
     bool music;
+    bool notes;
     bool reading;
     bool folders[CP_BOOK_SHELF_ROWS];
     unsigned rows;

@@ -51,6 +51,8 @@ static unsigned depth;
 static unsigned parent_selection[BOOK_FOLDER_DEPTH];
 static unsigned item_count;
 static bool selected_folder;
+static bool selected_sd_entry;
+static bool folder_read;
 static FILE *book_file;
 static epub_t *book;
 static unsigned chapter_page;
@@ -197,22 +199,49 @@ static bool is_book(const char *name) {
     return extension && strcasecmp(extension, ".epub") == 0;
 }
 
+static bool is_note(const char *name) {
+    const char *extension = strrchr(name, '.');
+    return extension && strcasecmp(extension, ".cpnote") == 0;
+}
+
+static void shelf_add(const char *label, const char *path, bool directory, bool sd_entry,
+                      unsigned first) {
+    unsigned index = item_count++;
+    if (index == selected) {
+        copy_text(selected_path, sizeof(selected_path), path);
+        selected_folder = directory;
+        selected_sd_entry = sd_entry;
+    }
+    if (index >= first && view.rows < CP_BOOK_SHELF_ROWS) {
+        view.folders[view.rows] = directory;
+        copy_text(view.lines[view.rows], sizeof(view.lines[view.rows]), label);
+        view.rows++;
+    }
+}
+
 static void shelf_refresh_to(const char *target) {
     bool music = view.music;
-    view = (cp_ui_books_t){.shelf = true, .music = music};
+    bool notes = view.notes;
+    bool local_notes = notes && !mounted;
+    view = (cp_ui_books_t){.shelf = true, .music = music, .notes = notes};
     const char *relative = folder + strlen(root);
     copy_text(view.title, sizeof(view.title),
               relative[0] ? relative + 1
+              : notes     ? (local_notes ? "NOTES / DEVICE" : "NOTES / SD CARD")
               : music     ? "MUSIC"
                           : "BOOKS");
     selected_path[0] = '\0';
+    selected_sd_entry = false;
+    folder_read = false;
     item_count = 0;
+    unsigned first = selected / CP_BOOK_SHELF_ROWS * CP_BOOK_SHELF_ROWS;
     DIR *dir = opendir(folder);
     if (!dir) {
         show_error(errno == ENOENT ? "MEDIA FOLDER NOT FOUND" : "CANNOT READ FOLDER");
         return;
     }
-    unsigned first = selected / CP_BOOK_SHELF_ROWS * CP_BOOK_SHELF_ROWS;
+    folder_read = true;
+    bool has_default = false;
     for (struct dirent *entry; (entry = readdir(dir)) != NULL;) {
         if (entry->d_name[0] == '.' || strpbrk(entry->d_name, "/\\")) {
             continue;
@@ -232,11 +261,13 @@ static void shelf_refresh_to(const char *target) {
             directory = S_ISDIR(info.st_mode);
             file = S_ISREG(info.st_mode);
         }
-        if (!directory &&
-            !(file && (music ? cp_music_extension(entry->d_name) : is_book(entry->d_name)))) {
+        if ((!directory || local_notes) && !(file && (notes   ? is_note(entry->d_name)
+                                                      : music ? cp_music_extension(entry->d_name)
+                                                              : is_book(entry->d_name)))) {
             continue;
         }
-        unsigned index = item_count++;
+        has_default |= local_notes && strcmp(entry->d_name, "default.cpnote") == 0;
+        unsigned index = item_count;
         if (target && strcmp(path, target) == 0) {
             selected = index;
             if (index < first || index >= first + CP_BOOK_SHELF_ROWS) {
@@ -245,24 +276,37 @@ static void shelf_refresh_to(const char *target) {
                 return;
             }
         }
-        if (index == selected) {
-            memcpy(selected_path, path, (size_t)length + 1);
-            selected_folder = directory;
+        const char *label = entry->d_name;
+        char stem[CP_BOOK_LINE_CAP];
+        if (notes && !directory) {
+            size_t length = (size_t)(strrchr(entry->d_name, '.') - entry->d_name);
+            length = length < sizeof(stem) ? length : sizeof(stem) - 1;
+            while (length && utf8_is_cont(entry->d_name[length])) {
+                length--;
+            }
+            memcpy(stem, entry->d_name, length);
+            stem[length] = '\0';
+            label = stem;
         }
-        if (index >= first && view.rows < CP_BOOK_SHELF_ROWS) {
-            view.folders[view.rows] = directory;
-            copy_text(view.lines[view.rows], sizeof(view.lines[view.rows]), entry->d_name);
-            view.rows++;
-        }
+        shelf_add(label, path, directory, false, first);
     }
     closedir(dir);
+    if (local_notes) {
+        if (!has_default) {
+            shelf_add("default", CP_STORAGE_NOTES_DIR "/default.cpnote", false, false, first);
+        }
+        shelf_add("SD CARD", MEDIA_ROOT, true, true, first);
+    }
     if (selected >= item_count && selected) {
         selected = 0;
         shelf_refresh_to(NULL);
         return;
     }
     view.selected_row = selected - first;
-    show_status(item_count ? "ENTER:OPEN  ESC:BACK" : music ? "NO MP3 FILES" : "NO EPUB FILES");
+    show_status(item_count ? "ENTER:OPEN  ESC:BACK"
+                : notes    ? "NO .CPNOTE FILES"
+                : music    ? "NO MP3 FILES"
+                           : "NO EPUB FILES");
 }
 
 static void shelf_refresh(void) { shelf_refresh_to(NULL); }
@@ -331,6 +375,41 @@ static void open_shelf(bool music) {
 void cp_books_open_shelf(void) { open_shelf(false); }
 
 void cp_media_open_music(void) { open_shelf(true); }
+
+void cp_media_open_notes(void) {
+    cp_books_close();
+    root = CP_STORAGE_NOTES_DIR;
+    copy_text(folder, sizeof(folder), root);
+    selected = depth = 0;
+    view.notes = true;
+    shelf_refresh();
+}
+
+bool cp_media_open_notes_sd(void) {
+    if (!view.shelf || !view.notes || mounted) {
+        return false;
+    }
+    if (cp_storage_mount_sd() != ESP_OK) {
+        show_error("SD CARD UNAVAILABLE");
+        return false;
+    }
+    mounted = true;
+    root = MEDIA_ROOT;
+    copy_text(folder, sizeof(folder), root);
+    selected = depth = 0;
+    shelf_refresh();
+    return folder_read;
+}
+
+bool cp_media_notes_on_sd(void) { return view.notes && mounted; }
+
+bool cp_media_note_editor(void) { return view.notes && !view.shelf; }
+
+void cp_media_leave_note(void) {
+    if (cp_media_note_editor()) {
+        shelf_refresh();
+    }
+}
 
 static bool seek_chapter(unsigned chapter) {
     pending = 0;
@@ -530,7 +609,8 @@ static bool turn_page(cp_world_t *world, bool forward) {
     return false;
 }
 
-bool cp_books_key(cp_world_t *world, cp_key_t key) {
+bool cp_books_key(cp_world_t *world, cp_key_t key,
+                  bool (*open_note)(cp_world_t *, const char *, bool)) {
     if (view.reading) {
         if (key == CP_KEY_BACK && cp_apply(world, (cp_event_t){CP_EV_GO_BACK, 0, 0})) {
             cp_books_leave_reader();
@@ -541,7 +621,11 @@ bool cp_books_key(cp_world_t *world, cp_key_t key) {
     }
     if (key == CP_KEY_BACK || key == CP_KEY_LEFT) {
         if (strcmp(folder, root) == 0) {
-            cp_books_close();
+            if (view.notes && mounted) {
+                cp_media_open_notes();
+            } else {
+                cp_books_close();
+            }
         } else {
             *strrchr(folder, '/') = '\0';
             selected = parent_selection[--depth];
@@ -555,7 +639,19 @@ bool cp_books_key(cp_world_t *world, cp_key_t key) {
         return true;
     }
     if (selected_path[0] && (key == CP_KEY_ENTER || (key == CP_KEY_RIGHT && selected_folder))) {
+        if (selected_sd_entry) {
+            return cp_media_open_notes_sd();
+        }
         if (!selected_folder) {
+            if (view.notes) {
+                if (!open_note(world, selected_path, mounted)) {
+                    show_error("CANNOT OPEN NOTE");
+                    return false;
+                }
+                view.shelf = false;
+                cp_ui_sync_books(&view);
+                return true;
+            }
             if (view.music) {
                 bool ok = cp_music_select(world, selected_path, true);
                 const char *status = cp_music_state()->status;

@@ -1961,6 +1961,22 @@ static void draw_ext_stage(const mu_dc_t *dc) {
     }
 }
 
+static void draw_ext_note_shelf(const mu_dc_t *dc) {
+    mu_area_t panel = mu_rect(0, 0, CP_UI_EXT_WIDTH, CP_UI_EXT_HEIGHT);
+    mu_fill_opa(dc, &panel, MU_RGB(0x0A0E18), 150);
+    draw_ext_line(dc, 16, 14, true, MU_RGB(0x5CE1E6), s_books.title);
+    for (unsigned i = 0; i < s_books.rows; i++) {
+        int y = 50 + 32 * (int)i;
+        if (i == s_books.selected_row) {
+            mu_area_t selection = mu_rect(12, y - 4, CP_UI_EXT_WIDTH - 24, 24);
+            mu_fill_opa(dc, &selection, MU_RGB(0x5CE1E6), 50);
+        }
+        draw_str(dc, 20, y + 2, MU_RGB(0x9FD9E8), s_books.folders[i] ? ">" : "*", 1);
+        draw_ext_line(dc, 32, y, false, MU_RGB(0xE5EBF7), s_books.lines[i]);
+    }
+    draw_key_hint(dc, 16, 219, MU_RGB(0x9FB2D6), s_books.status);
+}
+
 static void draw_external(const mu_dc_t *dc) {
     const cp_xmb_setting_t *picker = active_picker();
     cp_ui_scene_draw(&s_ext_scene, dc);
@@ -1975,7 +1991,9 @@ static void draw_external(const mu_dc_t *dc) {
         draw_ext_hardware(dc);
         break;
     case CP_SCREEN_HOME:
-        if (s_xmb.category == CP_XMB_CATEGORY_COUNT - 1) {
+        if (s_books.shelf && s_books.notes) {
+            draw_ext_note_shelf(dc);
+        } else if (s_xmb.category == CP_XMB_CATEGORY_COUNT - 1) {
             draw_ext_settings(dc, picker);
             if (s_notice.level != CP_NOTIFY_NONE) {
                 draw_avatar_scaled(dc, 281, 215, true, s_notice.level, 2);
@@ -2523,8 +2541,9 @@ void cp_ui_sync_endpoints(const cp_ui_endpoints_t *endpoints) {
 
 void cp_ui_sync_books(const cp_ui_books_t *books) {
     if (s_screen && mu_lock(200)) {
-        bool page_changed =
-            books->reading != s_books.reading || (books->reading && books->page != s_books.page);
+        bool page_changed = books->reading != s_books.reading ||
+                            (books->reading && books->page != s_books.page) ||
+                            (books->notes && books->shelf) != (s_books.notes && s_books.shelf);
         s_books = *books;
         if (page_changed) {
             cp_ui_ext_refresh();
