@@ -145,7 +145,10 @@ static cp_key_event_t decode_key(uint8_t event) {
         key = ctrl_held ? CP_KEY_NOTE_END : CP_KEY_RIGHT;
         break;
     case 67: // Enter
-        key = ctrl_held ? CP_KEY_NOTE_RUN : shift_held ? CP_KEY_NOTE_RUN_NEXT : CP_KEY_ENTER;
+        key = ctrl_held    ? CP_KEY_NOTE_RUN
+              : fn_held    ? CP_KEY_FN_ENTER
+              : shift_held ? CP_KEY_NOTE_RUN_NEXT
+                           : CP_KEY_ENTER;
         break;
     case 65: // Backspace
         key = CP_KEY_ERASE;

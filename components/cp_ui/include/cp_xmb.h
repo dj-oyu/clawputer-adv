@@ -22,6 +22,7 @@ typedef enum {
     CP_KEY_NOTE_CELL_DOWN,
     CP_KEY_NOTE_SAVE,
     CP_KEY_NOTE_IME,
+    CP_KEY_FN_ENTER,
 } cp_key_t;
 
 typedef struct {

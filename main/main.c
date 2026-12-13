@@ -925,6 +925,10 @@ static bool handle_note_key(cp_world_t *w, cp_key_event_t event) {
 }
 
 static bool handle_key(cp_world_t *w, cp_key_event_t event) {
+    if (event.key == CP_KEY_FN_ENTER) {
+        event.key =
+            w->screen == CP_SCREEN_NOTE && !w->music_hud ? CP_KEY_NOTE_RUN_NEXT : CP_KEY_ENTER;
+    }
     cp_key_t key = event.key;
     if (key == CP_KEY_EXT_LCD) {
         return toggle_external_display(w);
@@ -1129,6 +1133,7 @@ static cp_key_event_t parse_emu_key(const char *line) {
         [CP_KEY_NOTE_CELL_DOWN] = "JUMPDN",
         [CP_KEY_NOTE_SAVE] = "SAVE",
         [CP_KEY_NOTE_IME] = "IME",
+        [CP_KEY_FN_ENTER] = "FNENTER",
     };
     char name[8];
     char extra;
@@ -1137,7 +1142,7 @@ static cp_key_event_t parse_emu_key(const char *line) {
         return (cp_key_event_t){.text = (char)value};
     }
     if (sscanf(line, "%*s %7s %c", name, &extra) == 1) {
-        for (int key = CP_KEY_LEFT; key <= CP_KEY_NOTE_IME; key++) {
+        for (size_t key = CP_KEY_LEFT; key < sizeof(names) / sizeof(names[0]); key++) {
             if (strcmp(name, names[key]) == 0) {
                 return (cp_key_event_t){.key = (cp_key_t)key};
             }

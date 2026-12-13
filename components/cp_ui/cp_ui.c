@@ -1434,9 +1434,13 @@ static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
         }
         if (!show_ime && s_note.cursor < s_note.count) {
             bool code = cp_note_is_code_cell(&s_note.cells[s_note.cursor]);
+#ifdef CONFIG_CLAWPUTER_QEMU
+            const char *run_help = "CTRL+ENTER:RUN  SHIFT+ENTER:NEXT";
+#else
+            const char *run_help = "CTRL+ENTER:RUN  FN+ENTER:NEXT";
+#endif
             draw_key_hint(dc, 6, 123, MU_RGB(0x9FB2D6),
-                          code ? "CTRL+ENTER:RUN  SHIFT+ENTER:NEXT"
-                               : "UP/DN:CELL CTRL+S:SAVE ESC:BACK");
+                          code ? run_help : "UP/DN:CELL CTRL+S:SAVE ESC:BACK");
         }
         if (show_ime) {
             mu_area_t bar_ime = mu_rect(6, 104, 192, 28);
