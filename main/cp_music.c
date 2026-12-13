@@ -2,7 +2,10 @@
 
 #include "cp_audio.h"
 #include "cp_audio_output.h"
+#include "cp_books.h"
 #include "cp_storage.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -21,7 +24,7 @@
 #include <sys/stat.h>
 
 enum { MUSIC_PATH_CAP = 512, INPUT_BYTES = 4096, PREROLL_FRAMES = 4, AUDIO_STACK_BYTES = 6144 };
-enum { SPECTRUM_FRAMES = 1024, SPECTRUM_INTERVAL_US = 80000 };
+enum { SPECTRUM_FRAMES = 1024, SPECTRUM_INTERVAL_US = 80000, PERF_INTERVAL_US = 3000000 };
 
 typedef struct {
     long resume_offset;
@@ -29,6 +32,21 @@ typedef struct {
     unsigned history_used;
     uint64_t position_us;
 } music_cursor_t;
+
+#ifndef CONFIG_CLAWPUTER_QEMU
+typedef struct {
+    uint64_t window_start_us;
+    uint64_t last_write_end_us;
+    unsigned blocks;
+    unsigned gaps_over_dma;
+    unsigned max_read_us;
+    unsigned max_decode_us;
+    unsigned max_gap_us;
+    unsigned max_write_us;
+    unsigned max_meter_us;
+    uint32_t rate;
+} music_perf_t;
+#endif
 
 typedef struct {
     FILE *file;
@@ -46,6 +64,9 @@ typedef struct {
     uint64_t next_spectrum_us;
     uint32_t spectrum_rate;
     float spectrum_factor[CP_MUSIC_BANDS];
+#ifndef CONFIG_CLAWPUTER_QEMU
+    music_perf_t perf;
+#endif
     atomic_bool stopping;
     atomic_uint position_ms;
     atomic_uint level;
@@ -207,8 +228,19 @@ void cp_music_prepare_qjs(const cp_world_t *world, cp_qjs_owner_t owner) {
         return;
     }
     cp_world_t next = *world;
-    if (cp_apply(&next, (cp_event_t){CP_EV_QJS_START, owner, 0}) &&
-        next.music == CP_MUSIC_YIELDED) {
+    if (!cp_apply(&next, (cp_event_t){CP_EV_QJS_START, owner, 0})) {
+        return;
+    }
+    bool needs_heap = false;
+#ifndef CONFIG_CLAWPUTER_QEMU
+    // Stock notebook initialization peaks near 96 KiB of physical heap on the ADV.
+    // Keep a few KiB for allocator metadata and concurrent system allocations.
+    const size_t note_startup_headroom = 100 * 1024;
+    needs_heap =
+        owner == CP_QJS_NOTE &&
+        heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < note_startup_headroom;
+#endif
+    if (next.music == CP_MUSIC_YIELDED || needs_heap) {
         release_stream();
         publish("WAITING FOR MEMORY");
     }
@@ -254,7 +286,7 @@ bool cp_music_select(cp_world_t *world, const char *path, bool play) {
     return ok;
 }
 
-static bool step_track(cp_world_t *world, bool forward) {
+static bool step_track(cp_world_t *world, bool forward, bool automatic) {
     if (!view.selected || cp_storage_mount_sd() != ESP_OK) {
         return false;
     }
@@ -286,7 +318,8 @@ static bool step_track(cp_world_t *world, bool forward) {
             continue;
         }
         struct stat statbuf;
-        if (stat(choice, &statbuf) != 0 || !S_ISREG(statbuf.st_mode)) {
+        if (entry->d_type != DT_REG && (entry->d_type != DT_UNKNOWN ||
+                                        stat(choice, &statbuf) != 0 || !S_ISREG(statbuf.st_mode))) {
             continue;
         }
         if (!first[0]) {
@@ -304,12 +337,19 @@ static bool step_track(cp_world_t *world, bool forward) {
         }
         memcpy(last, choice, (size_t)size + 1);
     }
-    const char *wrap = forward ? first : last;
+    // Skip wraps on natural EOF. A single track or the last song ends the album.
+    const char *wrap = automatic ? "" : forward ? first : last;
     memcpy(choice, wrap, strlen(wrap) + 1);
 selected:
     closedir(dir);
-    bool ok = choice[0] && (strcmp(choice, track) == 0 ||
-                            cp_music_select(world, choice, world->music == CP_MUSIC_PLAYING));
+    bool ok = choice[0] != '\0';
+    if (ok && strcmp(choice, track) != 0) {
+        memcpy(folder, track, strlen(track) + 1);
+        ok = cp_music_select(world, choice, world->music == CP_MUSIC_PLAYING);
+        if (ok) {
+            cp_media_follow_track(folder, choice);
+        }
+    }
     cp_storage_unmount_sd();
     return ok;
 }
@@ -320,7 +360,8 @@ bool cp_music_key(cp_world_t *world, cp_key_t key) {
         cp_music_set_volume((uint8_t)(volume < 0 ? 0 : volume > 100 ? 100 : volume));
         return true;
     }
-    return (key == CP_KEY_LEFT || key == CP_KEY_RIGHT) && step_track(world, key == CP_KEY_RIGHT);
+    return (key == CP_KEY_LEFT || key == CP_KEY_RIGHT) &&
+           step_track(world, key == CP_KEY_RIGHT, false);
 }
 
 bool cp_music_volume_begin(cp_world_t *world) {
@@ -361,12 +402,15 @@ static bool stop(cp_world_t *world, const char *status) {
     return true;
 }
 
+static unsigned dma_buffer_us(uint32_t rate) {
+    return (unsigned)(UINT64_C(1000000) * CP_AUDIO_OUTPUT_DMA_FRAMES / rate);
+}
+
 static const char *finish_track(music_stream_t *playing, uint64_t now) {
     if (!playing->cursor.position_us) {
         return "INVALID MP3";
     }
-    // Let the last four 128-frame DMA buffers reach the codec before muting it.
-    playing->drain_until_us = now + UINT64_C(512000000) / playing->decoder.sample_rate + 2000;
+    playing->drain_until_us = now + dma_buffer_us(playing->decoder.sample_rate) + 2000;
     return NULL;
 }
 
@@ -430,6 +474,43 @@ static void sample_spectrum(music_stream_t *playing, int frames, uint32_t rate, 
     atomic_store(&playing->spectrum, spectrum);
 }
 
+#ifndef CONFIG_CLAWPUTER_QEMU
+static void record_max(unsigned *max_us, uint64_t elapsed_us) {
+    if (elapsed_us > *max_us) {
+        *max_us = (unsigned)elapsed_us;
+    }
+}
+
+static void report_playback_perf(music_perf_t *perf, uint32_t rate, uint64_t read_us,
+                                 uint64_t decode_us, uint64_t write_start_us, uint64_t write_end_us,
+                                 uint64_t meter_end_us) {
+    if (!perf->window_start_us || perf->rate != rate) {
+        *perf = (music_perf_t){.window_start_us = write_start_us, .rate = rate};
+    }
+    const unsigned capacity_us = dma_buffer_us(rate);
+    if (perf->last_write_end_us) {
+        const uint64_t gap_us = write_start_us - perf->last_write_end_us;
+        perf->gaps_over_dma += gap_us > capacity_us;
+        record_max(&perf->max_gap_us, gap_us);
+    }
+    perf->last_write_end_us = write_end_us;
+    perf->blocks++;
+    record_max(&perf->max_read_us, read_us);
+    record_max(&perf->max_decode_us, decode_us);
+    record_max(&perf->max_write_us, write_end_us - write_start_us);
+    record_max(&perf->max_meter_us, meter_end_us - write_end_us);
+    if (meter_end_us - perf->window_start_us >= PERF_INTERVAL_US) {
+        ESP_LOGI("music",
+                 "PCM rate=%u blocks=%u dma_us=%u gaps_over_dma=%u "
+                 "max_us(read/decode/gap/write/meter)=%u/%u/%u/%u/%u",
+                 (unsigned)rate, perf->blocks, capacity_us, perf->gaps_over_dma, perf->max_read_us,
+                 perf->max_decode_us, perf->max_gap_us, perf->max_write_us, perf->max_meter_us);
+        *perf = (music_perf_t){
+            .window_start_us = meter_end_us, .last_write_end_us = write_end_us, .rate = rate};
+    }
+}
+#endif
+
 static const char *play_frame(music_stream_t *playing, uint64_t now) {
     if (now < playing->next_frame_us) {
         return NULL;
@@ -449,9 +530,15 @@ static const char *play_frame(music_stream_t *playing, uint64_t now) {
     if (!playing->used) {
         return finish_track(playing, now);
     }
+#ifndef CONFIG_CLAWPUTER_QEMU
+    const uint64_t read_end_us = esp_timer_get_time();
+#endif
     int read = 0;
     int frames = cp_audio_decode_mp3(&playing->decoder, playing->input, (int)playing->used,
                                      playing->pcm, &read);
+#ifndef CONFIG_CLAWPUTER_QEMU
+    const uint64_t decode_end_us = esp_timer_get_time();
+#endif
     if (read <= 0 || (size_t)read > playing->used) {
         return finish_track(playing, now);
     }
@@ -479,14 +566,24 @@ static const char *play_frame(music_stream_t *playing, uint64_t now) {
         }
     }
     uint32_t rate = playing->decoder.sample_rate;
+#ifndef CONFIG_CLAWPUTER_QEMU
+    const uint64_t write_start_us = esp_timer_get_time();
+#endif
     if (cp_audio_output_write(playing->pcm, (size_t)frames, rate) != ESP_OK) {
         return "AUDIO OUTPUT ERROR";
     }
+#ifndef CONFIG_CLAWPUTER_QEMU
+    const uint64_t write_end_us = esp_timer_get_time();
+#endif
     if (peak) {
         sample_spectrum(playing, frames, rate, now);
     } else {
         atomic_store(&playing->spectrum, 0);
     }
+#ifndef CONFIG_CLAWPUTER_QEMU
+    report_playback_perf(&playing->perf, rate, read_end_us - now, decode_end_us - read_end_us,
+                         write_start_us, write_end_us, esp_timer_get_time());
+#endif
     music_cursor_t *cursor = &playing->cursor;
     remember_frame(cursor, start);
     cursor->resume_offset = playing->offset;
@@ -509,11 +606,21 @@ static void playback_task(void *arg) {
     const char *result = NULL;
     while (!atomic_load(&playing->stopping)) {
         uint64_t now = (uint64_t)esp_timer_get_time();
+#ifndef CONFIG_CLAWPUTER_QEMU
+        uint64_t previous_position = playing->cursor.position_us;
+#endif
         result = play_frame(playing, now);
         if (result) {
             break;
         }
+#ifdef CONFIG_CLAWPUTER_QEMU
         vTaskDelay(1);
+#else
+        // The I2S write already waits for DMA space. Avoid a gap before the next feed.
+        if (playing->cursor.position_us == previous_position) {
+            vTaskDelay(1);
+        }
+#endif
     }
     atomic_store(&playing->result, result);
     // Ownership returns to the application after this signal.
@@ -527,7 +634,11 @@ bool cp_music_service(cp_world_t *world) {
     }
     const char *result = atomic_load(&stream->result);
     if (result) {
-        if (strcmp(result, "TRACK FINISHED") != 0) {
+        if (strcmp(result, "TRACK FINISHED") == 0) {
+            if (step_track(world, true, true) || !stream) {
+                return true;
+            }
+        } else {
             cp_ui_notify(CP_NOTIFY_ERR, result);
         }
         return stop(world, result);

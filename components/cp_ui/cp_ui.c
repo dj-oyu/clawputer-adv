@@ -528,24 +528,31 @@ static unsigned active_probe_count(const cp_ui_hardware_t *hardware) {
     return active;
 }
 
+static void draw_chevron(const mu_dc_t *dc, int tip, int y, int direction, mu_color_t ink) {
+    for (int dy = -3; dy <= 3; dy++) {
+        int x = tip - direction * (dy < 0 ? -dy : dy);
+        mu_hline(dc, x, x + 1, y + dy, ink);
+    }
+}
+
 static void draw_home_xmb(const mu_dc_t *dc) {
     mu_area_t backdrop = mu_rect(0, 15, 153, 120);
     mu_fill_opa(dc, &backdrop, MU_RGB(0x080C18), 100);
 
-    for (int i = 0; i < CP_XMB_CATEGORY_COUNT; i++) {
-        int x = 16 + (i - s_xmb.category) * 52;
-        if (x >= 159 || x < -(int)strlen(cp_xmb_categories[i].name) * 6) {
-            continue;
-        }
-        const char *name = cp_xmb_categories[i].name;
-        bool selected = i == s_xmb.category;
-        draw_str(dc, x, 21, selected ? MU_RGB(0xFFFFFF) : MU_RGB(0x8093B6), name, 8);
-        if (selected) {
-            mu_hline(dc, x, x + (int)strlen(name) * 6 - 2, 31, MU_RGB(0x5CE1E6));
-        }
-    }
-
     const cp_xmb_category_t *category = &cp_xmb_categories[s_xmb.category];
+    if (dc->clip.y1 <= 32 && dc->clip.y2 >= 21) {
+        unsigned prev = (s_xmb.category + CP_XMB_CATEGORY_COUNT - 1) % CP_XMB_CATEGORY_COUNT;
+        unsigned next = (s_xmb.category + 1) % CP_XMB_CATEGORY_COUNT;
+        int half = 3 * (int)strlen(category->name);
+        int left = 77 - half, right = 77 + half;
+        const char *before = cp_xmb_categories[prev].name;
+        draw_str(dc, left - 12 - 6 * (int)strlen(before), 21, MU_RGB(0x94ABC7), before, 8);
+        draw_chevron(dc, left - 9, 24, -1, MU_RGB(0x5CE1E6));
+        draw_str(dc, left, 21, MU_RGB(0xFFFFFF), category->name, 8);
+        draw_chevron(dc, right + 6, 24, 1, MU_RGB(0x5CE1E6));
+        draw_str(dc, right + 12, 21, MU_RGB(0x94ABC7), cp_xmb_categories[next].name, 8);
+        mu_hline(dc, left, right - 2, 31, MU_RGB(0x5CE1E6));
+    }
     for (int i = 0; i < category->count; i++) {
         int y = 51 + (i - s_xmb.item) * 23;
         if (y < 36 || y > 116) {
@@ -662,6 +669,13 @@ static void draw_setting_picker(const mu_dc_t *dc, const cp_xmb_setting_t *setti
 
 static void draw_music_spectrum(const mu_dc_t *dc, int x, int baseline, int width, int max_height,
                                 unsigned bars, bool playing) {
+    if (baseline <= dc->clip.y1 || baseline - max_height > dc->clip.y2) {
+        return;
+    }
+    static const mu_color_t ink[CP_MUSIC_BANDS] = {
+        MU_RGB(0x438DD8), MU_RGB(0x409BE0), MU_RGB(0x3CAAE4), MU_RGB(0x38B7E6), MU_RGB(0x37C6E6),
+        MU_RGB(0x3AD2E4), MU_RGB(0x45DDDE), MU_RGB(0x55E6D3), MU_RGB(0x6AEBCA), MU_RGB(0x85F1C1),
+    };
     int bar_width = (width / (int)bars) * 2 / 3;
     uint32_t spectrum = playing ? s_music.spectrum : 0;
     for (unsigned i = 0; i < bars; i++) {
@@ -675,7 +689,10 @@ static void draw_music_spectrum(const mu_dc_t *dc, int x, int baseline, int widt
         int height = 2 + (max_height - 2) * (int)blend / (int)((bars - 1u) * CP_MUSIC_BAND_MAX);
         mu_area_t bar =
             mu_rect(x + width * (int)i / (int)bars, baseline - height, bar_width, height);
-        mu_fill(dc, &bar, i % 2 ? MU_RGB(0xFF7EB6) : MU_RGB(0x5CE1E6));
+        mu_fill(dc, &bar, playing ? ink[band] : MU_RGB(0x526780));
+        if (height > 3) {
+            mu_hline(dc, bar.x1, bar.x2, bar.y1, MU_RGB(0xD7FFF6));
+        }
     }
 }
 
@@ -709,7 +726,7 @@ static void draw_music_hud(const mu_dc_t *dc, cp_music_state_t music) {
     mu_area_t hud = music_hud_area();
     int y = hud.y1;
     mu_rrect(dc, &hud, 6, 0x181E32, 0x0E1220);
-    mu_rrect_border(dc, &hud, 6, 1, MU_RGB(0xFF7EB6));
+    mu_rrect_border(dc, &hud, 6, 1, MU_RGB(0x459CAC));
     if (music == CP_MUSIC_PLAYING) {
         mu_triangle(dc, 15, y + 4, 15, y + 11, 22, y + 7, MU_RGB(0xFFFFFF));
     } else {
@@ -727,11 +744,22 @@ static void draw_music_hud(const mu_dc_t *dc, cp_music_state_t music) {
         draw_str(dc, 25, y + 4, MU_RGB(0xFFFFFF), title, 22);
     }
     unsigned seconds = s_music.position_ms / 1000;
-    char detail[29];
-    snprintf(detail, sizeof(detail), "%u:%02u VOL %u%%", seconds / 60, seconds % 60,
-             (unsigned)s_music.volume);
+    char detail[16];
     const char *status = music == CP_MUSIC_YIELDED ? "WAITING FOR MEMORY" : s_music.status;
-    draw_str(dc, 15, y + 15, MU_RGB(0xFF9ECB), status ? status : detail, 24);
+    if (status) {
+        draw_str(dc, 15, y + 15, MU_RGB(0xFFD166), status, 24);
+    } else {
+        snprintf(detail, sizeof(detail), "%u:%02u", seconds / 60, seconds % 60);
+        draw_str(dc, 15, y + 15, MU_RGB(0x9FD9E8), detail, 8);
+        mu_triangle(dc, 69, y + 15, 66, y + 17, 72, y + 17, MU_RGB(0x5CE1E6));
+        mu_triangle(dc, 69, y + 21, 66, y + 19, 72, y + 19, MU_RGB(0x5CE1E6));
+        snprintf(detail, sizeof(detail), "VOL %u%%", (unsigned)s_music.volume);
+        draw_str(dc, 76, y + 15, MU_RGB(0xFFFFFF), detail, 8);
+        if (s_music.selected) {
+            draw_chevron(dc, 133, y + 18, -1, MU_RGB(0x5CE1E6));
+            draw_chevron(dc, 151, y + 18, 1, MU_RGB(0x5CE1E6));
+        }
+    }
     if (s_music.selected) {
         mu_area_t track = mu_rect(15, y + 25, 142, 2);
         mu_fill(dc, &track, MU_RGB(0x364158));
@@ -748,6 +776,7 @@ static void draw_volume_setting(const mu_dc_t *dc) {
     mu_area_t sheet = mu_rect(3, 16, 230, 116);
     mu_fill_opa(dc, &sheet, MU_RGB(0x0C101A), 204);
     draw_str(dc, 8, 22, MU_RGB(0xFFD166), "AUDIO VOL", 18);
+    draw_str(dc, 121, 22, MU_RGB(0x9FB2D6), "UP:+10 DOWN:-10", 15);
     mu_hline(dc, 8, 225, 34, MU_RGB(0x7D6948));
     char value[7];
     snprintf(value, sizeof(value), "%u%%", (unsigned)s_music.volume);
@@ -820,7 +849,7 @@ static void draw_book_shelf(const mu_dc_t *dc) {
                        s_books.lines[i], 30);
     }
     const char *footer = s_books.status;
-    char controls[32];
+    char controls[40];
     if (hud) {
         if (!s_books.rows) {
             draw_key_hint(dc, 8, top + 22, MU_RGB(0x9FB2D6), s_books.status);
@@ -831,9 +860,11 @@ static void draw_book_shelf(const mu_dc_t *dc) {
             snprintf(controls, sizeof(controls), "ENTER:%s  ESC:CLOSE HUD", action);
             footer = controls;
         }
-    } else if (s_books.music && strcmp(footer, "PLAYING") == 0 &&
-               s_world.music != CP_MUSIC_PLAYING) {
-        footer = s_music.status ? s_music.status : "PAUSED";
+    } else if (s_books.music && s_books.rows &&
+               (!strcmp(footer, "PLAYING") || !strcmp(footer, "ENTER:OPEN  ESC:BACK"))) {
+        snprintf(controls, sizeof(controls), "%s  -/+:VOL %u%%",
+                 s_music.selected ? "OPT+M:HUD" : "ENTER:OPEN  ESC:BACK", (unsigned)s_music.volume);
+        footer = s_music.selected && s_music.status ? s_music.status : controls;
     }
     draw_key_hint(dc, 8, 122, MU_RGB(0x9FB2D6), footer);
 }
@@ -856,10 +887,13 @@ static void draw_fitted_line(const mu_dc_t *dc, int x, int y, int width, bool he
 static void draw_reader_music_hud(const mu_dc_t *dc) {
     mu_area_t area = music_hud_area();
     mu_rrect(dc, &area, 3, 0x181E32, 0x0E1220);
-    mu_rrect_border(dc, &area, 3, 1, MU_RGB(0xFF7EB6));
+    mu_rrect_border(dc, &area, 3, 1, MU_RGB(0x459CAC));
     const char *action = music_hud_action();
-    draw_fitted_line(dc, 9, 121, 102, false, MU_RGB(0xFF9ECB),
+    draw_fitted_line(dc, 9, 121, 78, false, MU_RGB(0x9FD9E8),
                      action ? s_music.title : "NO TRACK SELECTED");
+    char volume[8];
+    snprintf(volume, sizeof(volume), "%u%%", (unsigned)s_music.volume);
+    draw_str(dc, 89, 123, MU_RGB(0x5CE1E6), volume, 4);
     char controls[25];
     const char *hint = "ESC:CLOSE";
     if (action) {
@@ -1859,14 +1893,14 @@ static void draw_ext_stage(const mu_dc_t *dc) {
         int width = signage ? 154 : 174;
         mu_area_t card = mu_rect(14, y, width, 224 - y);
         mu_rrect(dc, &card, 6, 0x171B2E, 0x0C101C);
-        mu_rrect_border(dc, &card, 6, 1, MU_RGB(0x81526D));
+        mu_rrect_border(dc, &card, 6, 1, MU_RGB(0x366D80));
         if (y + 19 > dc->clip.y1 && y + 4 <= dc->clip.y2) {
             if (s_has_ttf) {
                 const char *end;
                 mu_text_line(s_font_sm, s_music.title, width - 16, &end);
-                mu_draw_text_n(dc, 22, y + 5, s_font_sm, MU_RGB(0xFF9ECB), s_music.title, end);
+                mu_draw_text_n(dc, 22, y + 5, s_font_sm, MU_RGB(0xC2F8F0), s_music.title, end);
             } else {
-                draw_str(dc, 22, y + 7, MU_RGB(0xFF9ECB), s_music.title, (width - 16) / 6);
+                draw_str(dc, 22, y + 7, MU_RGB(0xC2F8F0), s_music.title, (width - 16) / 6);
             }
         }
         draw_music_spectrum(dc, 22, 216, width - 16, signage ? 20 : 25, signage ? 16 : 18, true);
@@ -2456,7 +2490,8 @@ void cp_ui_sync_music(const cp_ui_music_t *music) {
         bool track_changed =
             s_music.selected != music->selected || strcmp(s_music.title, music->title) != 0;
         bool shelf_status_changed =
-            s_books.shelf && s_books.music && s_music.status != music->status;
+            s_books.shelf && s_books.music &&
+            (s_music.status != music->status || s_music.volume != music->volume);
         s_ext_dirty |= setting || s_music.level != music->level ||
                        s_music.spectrum != music->spectrum || track_changed;
         s_music = *music;

@@ -763,10 +763,8 @@ static bool handle_picker_key(cp_world_t *w, cp_key_t key) {
         int step = key == CP_KEY_UP ? -1 : 1;
         int value;
         if (volume) {
-            value = cp_music_state()->volume + step * 10;
-            if (value < 0 || value > 100) {
-                return true;
-            }
+            value = cp_music_state()->volume - step * 10;
+            value = value < 0 ? 0 : value > 100 ? 100 : value;
         } else {
             value = (w->preview_value + setting->count + step) % setting->count;
         }
@@ -972,7 +970,15 @@ static bool handle_key(cp_world_t *w, cp_key_event_t event) {
     if (w->screen == CP_SCREEN_NOTE && key == CP_KEY_NOTE_SAVE) {
         return save_note(w, g_note_path, true);
     }
-    if (w->music_hud && !cp_wifi_menu_text() && !cp_endpoint_menu_text()) {
+    bool music_keys = w->music_hud && !cp_wifi_menu_text() && !cp_endpoint_menu_text();
+    const cp_ui_books_t *shelf = cp_books_state();
+    if ((music_keys || (w->screen == CP_SCREEN_HOME && shelf->shelf && shelf->music)) &&
+        (event.text == '-' || event.text == '=' || event.text == '+')) {
+        int volume = cp_music_state()->volume + (event.text == '-' ? -5 : 5);
+        cp_music_set_volume((uint8_t)(volume < 0 ? 0 : volume > 100 ? 100 : volume));
+        return true;
+    }
+    if (music_keys) {
         if (key == CP_KEY_BACK) {
             return toggle_music_hud(w);
         }
@@ -1700,13 +1706,6 @@ void app_main(void) {
         }
         uint8_t ch = 0;
         uint32_t uart_wait_ms = 50u;
-#ifdef CONFIG_CLAWPUTER_QEMU
-        if (g_fb_stream && cp_ui_ext_poll()) {
-#else
-        if (cp_ui_ext_poll()) {
-#endif
-            uart_wait_ms = 1u;
-        }
 #ifndef CONFIG_CLAWPUTER_QEMU
         if (keyboard_init_result == ESP_OK) {
             uint64_t now = watch_now_ms();
@@ -1723,6 +1722,13 @@ void app_main(void) {
             }
         }
 #endif
+#ifdef CONFIG_CLAWPUTER_QEMU
+        if (g_fb_stream && cp_ui_ext_poll()) {
+#else
+        if (cp_ui_ext_poll()) {
+#endif
+            uart_wait_ms = 1u;
+        }
         if (g_watch) {
             uint64_t now = watch_now_ms();
             uint64_t until_poll = g_watch_poll_at > now ? g_watch_poll_at - now : 1u;
@@ -1735,8 +1741,11 @@ void app_main(void) {
             vTaskDelay(wait ? wait : 1);
             continue;
         }
-        int r = console_read(&ch, wait);
-        if (r == 1) {
+        // Drain a bounded burst so a command doesn't wait for another LCD band per byte.
+        for (unsigned i = 0; i < 64; ++i) {
+            if (console_read(&ch, i == 0 ? wait : 0) != 1) {
+                break;
+            }
             if (ch == '\n' || ch == '\r') {
                 if (line_overflow) {
                     cp_qjs_result_t err_res;

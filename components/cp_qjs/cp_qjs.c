@@ -74,6 +74,7 @@ typedef struct {
     size_t live_bytes;
     size_t peak_bytes;
     size_t limit_bytes;
+    size_t failed_request_bytes;
 #ifdef CP_QJS_PRIVATE_POOL
     cp_pool_t pool;
 #endif
@@ -144,14 +145,19 @@ static void *backing_allocate(cp_qjs_backing_t *backing, size_t size, bool arena
 #endif
     {
         if (backing->limit_bytes && size > backing->limit_bytes - backing->live_bytes) {
+            backing->failed_request_bytes = size;
             return NULL;
         }
         ptr = zero ? calloc(1, size) : malloc(size);
         if (backing->limit_bytes &&
             backing_allocated_size(ptr) > backing->limit_bytes - backing->live_bytes) {
+            backing->failed_request_bytes = size;
             free(ptr);
             return NULL;
         }
+    }
+    if (!ptr) {
+        backing->failed_request_bytes = size;
     }
     backing_add(backing, backing_size(backing, ptr));
     CP_QJS_BACKING_TRACE(zero ? 'C' : 'M', size, backing->live_bytes, backing->peak_bytes, !ptr);
@@ -227,6 +233,8 @@ static void *backing_realloc(void *opaque, void *ptr, size_t size) {
     if (updated) {
         backing->live_bytes -= old_size;
         backing_add(backing, backing_allocated_size(updated));
+    } else {
+        backing->failed_request_bytes = size;
     }
     CP_QJS_BACKING_TRACE('R', size, backing->live_bytes, backing->peak_bytes, !updated);
     return updated;
@@ -1696,11 +1704,18 @@ static bool start_vm(cp_qjs_vm_t *vm, cp_world_t *world, cp_qjs_owner_t owner,
         return false;
     }
     JS_SetContextOpaque(ctx, ec);
+    vm->backing.failed_request_bytes = 0;
     bool globals_ok = install_sandbox_globals(ctx);
     if (!globals_ok) {
-        snprintf(out->error, sizeof(out->error),
-                 "QuickJS sandbox globals/helpers initialization failed");
-        if (JS_HasException(ctx)) {
+        if (vm->backing.failed_request_bytes) {
+            snprintf(out->error, sizeof(out->error),
+                     "QuickJS sandbox out of memory (allocation: %u bytes)",
+                     (unsigned)vm->backing.failed_request_bytes);
+        } else {
+            snprintf(out->error, sizeof(out->error),
+                     "QuickJS sandbox globals/helpers initialization failed");
+        }
+        if (!vm->backing.failed_request_bytes && JS_HasException(ctx)) {
             JSValue exception = JS_GetException(ctx);
             char detail[96];
             copy_js_value_str(ctx, exception, detail, sizeof(detail));

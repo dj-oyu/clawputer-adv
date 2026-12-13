@@ -197,7 +197,7 @@ static bool is_book(const char *name) {
     return extension && strcasecmp(extension, ".epub") == 0;
 }
 
-static void shelf_refresh(void) {
+static void shelf_refresh_to(const char *target) {
     bool music = view.music;
     view = (cp_ui_books_t){.shelf = true, .music = music};
     const char *relative = folder + strlen(root);
@@ -237,6 +237,14 @@ static void shelf_refresh(void) {
             continue;
         }
         unsigned index = item_count++;
+        if (target && strcmp(path, target) == 0) {
+            selected = index;
+            if (index < first || index >= first + CP_BOOK_SHELF_ROWS) {
+                closedir(dir);
+                shelf_refresh_to(NULL);
+                return;
+            }
+        }
         if (index == selected) {
             memcpy(selected_path, path, (size_t)length + 1);
             selected_folder = directory;
@@ -250,11 +258,20 @@ static void shelf_refresh(void) {
     closedir(dir);
     if (selected >= item_count && selected) {
         selected = 0;
-        shelf_refresh();
+        shelf_refresh_to(NULL);
         return;
     }
     view.selected_row = selected - first;
     show_status(item_count ? "ENTER:OPEN  ESC:BACK" : music ? "NO MP3 FILES" : "NO EPUB FILES");
+}
+
+static void shelf_refresh(void) { shelf_refresh_to(NULL); }
+
+void cp_media_follow_track(const char *previous, const char *path) {
+    // Leave the cursor alone when the listener has already browsed elsewhere.
+    if (view.shelf && view.music && strcmp(previous, selected_path) == 0) {
+        shelf_refresh_to(path);
+    }
 }
 
 static void close_reader(void) {

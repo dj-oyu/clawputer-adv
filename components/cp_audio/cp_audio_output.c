@@ -56,8 +56,8 @@ static esp_err_t open_output(uint32_t rate) {
         return ESP_ERR_INVALID_STATE;
     }
     i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
-    channel.dma_desc_num = 4;
-    channel.dma_frame_num = 128;
+    channel.dma_desc_num = CP_AUDIO_OUTPUT_DMA_DESCRIPTORS;
+    channel.dma_frame_num = CP_AUDIO_OUTPUT_DMA_FRAMES_PER_DESCRIPTOR;
     channel.auto_clear = true;
     esp_err_t err = i2s_new_channel(&channel, &output, NULL);
     if (err != ESP_OK) {

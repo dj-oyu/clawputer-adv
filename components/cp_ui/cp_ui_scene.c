@@ -87,14 +87,32 @@ static void draw_wave(const cp_ui_scene_frame_t *frame, const mu_dc_t *dc) {
     int last = dc->clip.x2 >= frame->width ? frame->width - 1 : dc->clip.x2;
     for (unsigned layer = 0; layer < 3; layer++) {
         uint8_t alpha = opacity(frame, fills[layer]), stroke = opacity(frame, strokes[layer]);
-        for (int x = first; x <= last; x++) {
-            int sample = x * samples / frame->width;
-            int remain = x * samples % frame->width;
-            int a = frame->wave[layer][sample], b = frame->wave[layer][sample + 1];
-            int y = a + (b - a) * remain / frame->width;
-            if (y <= dc->clip.y2) {
-                fill(dc, x, y, 1, frame->height - y, ribbons[layer], alpha);
-                fill(dc, x, y, 1, 1, layer == 0 ? 0x82F0FF : 0xFFFFFF, stroke);
+        int run_x = first;
+        int run_y = dc->clip.y2 + 1;
+        for (int x = first; x <= last + 1; x++) {
+            int y = dc->clip.y2 + 1;
+            if (x <= last) {
+                int sample = x * samples / frame->width;
+                int remain = x * samples % frame->width;
+                int a = frame->wave[layer][sample], b = frame->wave[layer][sample + 1];
+                y = a + (b - a) * remain / frame->width;
+                if (y < dc->clip.y1) {
+                    y = dc->clip.y1 - 1;
+                } else if (y > dc->clip.y2) {
+                    y = dc->clip.y2 + 1;
+                }
+            }
+            if (y != run_y) {
+                // Equal clipped columns can share one fill without changing the blend order.
+                if (run_y <= dc->clip.y2) {
+                    fill(dc, run_x, run_y, x - run_x, frame->height - run_y, ribbons[layer], alpha);
+                    if (run_y >= dc->clip.y1) {
+                        fill(dc, run_x, run_y, x - run_x, 1, layer == 0 ? 0x82F0FF : 0xFFFFFF,
+                             stroke);
+                    }
+                }
+                run_x = x;
+                run_y = y;
             }
         }
     }
