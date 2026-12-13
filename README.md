@@ -72,7 +72,7 @@ UARTの `HW_STATE` でも選択位置、各プローブの結果と所要時間�
 
 `SETTINGS → BRIGHTNESS` は本体LCDの輝度を4段階でプレビューします。Enterで確定し、Escで元の輝度に戻せます。
 外部LCDでは同じプレビューを描画色に適用します。外部LCDの固定バックライトはそのままです。
-`SETTINGS → TIME SYNC` のAUTOはWi-Fi接続中にSNTPで端末時計を同期します。MANUALへ切り替えると同期を止め、端末時計はそのまま進みます。Signageでは端末時計をUTCで表示します。
+`SETTINGS → TIME SYNC` のAUTOはWi-Fi接続中にSNTPで端末時計を同期します。MANUALへ切り替えると同期を止め、端末時計はそのまま進みます。内蔵LCDと外部LCDの時計はJSTで表示し、端末時刻が設定されるまでは `--:--` と表示します。
 
 `SETTINGS → SCENE` の4種類は、本体と外部画面で同じ場面を共有します。空の色はUTCの時刻で変わります。Quietでは背景を暗くして動きを遅くし、FLOWERの花びらを減らします。FLOWERはQuickJS実行中やTLS中だけLEVEL WAVEに切り替わります。
 

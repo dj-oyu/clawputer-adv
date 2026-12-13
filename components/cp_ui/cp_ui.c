@@ -1489,7 +1489,7 @@ static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
         if (!show_ime && s_note.cursor < s_note.count) {
             bool code = cp_note_is_code_cell(&s_note.cells[s_note.cursor]);
             draw_key_hint(dc, 6, 123, MU_RGB(0x9FB2D6),
-                          code ? "CTRL+ENTER:RUN  FN+ENTER:NEXT  DEL:ERASE"
+                          code ? "CTRL+ENTER:RUN  FN+ENTER:NEXT  DEL"
                                : "UP/DN:CELL CTRL+S:SAVE ESC:BACK");
         }
         if (show_ime) {
