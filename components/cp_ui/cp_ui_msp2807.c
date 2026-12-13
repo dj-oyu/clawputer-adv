@@ -13,6 +13,7 @@
 
 static const char *const TAG = "msp2807";
 enum {
+    LCD_READ_POWER_MODE = 0x0a,
     LCD_SLEEP_OUT = 0x11,
     LCD_DISPLAY_OFF = 0x28,
     LCD_DISPLAY_ON = 0x29,
@@ -77,6 +78,35 @@ static esp_err_t probe_panel_id(bool report) {
     return err;
 }
 
+static void diagnose_panel_input(void) {
+    gpio_io_config_t saved;
+    if (gpio_get_io_config(GPIO_NUM_39, &saved) != ESP_OK) {
+        ESP_LOGW(TAG, "Cannot inspect SPI2 MISO pull configuration");
+        return;
+    }
+    const gpio_pull_mode_t pulls[] = {GPIO_PULLUP_ONLY, GPIO_PULLDOWN_ONLY};
+    const char *const labels[] = {"up", "down"};
+    for (size_t i = 0; i < sizeof(pulls) / sizeof(pulls[0]); i++) {
+        esp_err_t err = gpio_set_pull_mode(GPIO_NUM_39, pulls[i]);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "MISO pull-%s setup: %s", labels[i], esp_err_to_name(err));
+            break;
+        }
+        esp_rom_delay_us(20);
+        int idle = gpio_get_level(GPIO_NUM_39);
+        uint8_t id[4] __attribute__((aligned(4))) = {0};
+        err = esp_lcd_panel_io_rx_param(io, LCD_READ_ID4, id, sizeof(id));
+        ESP_LOGW(TAG, "500 kHz MISO pull-%s: idle=%d D3=%02x %02x %02x %02x (%s)", labels[i], idle,
+                 id[0], id[1], id[2], id[3], esp_err_to_name(err));
+    }
+    esp_err_t up = saved.pu ? gpio_pullup_en(GPIO_NUM_39) : gpio_pullup_dis(GPIO_NUM_39);
+    esp_err_t down = saved.pd ? gpio_pulldown_en(GPIO_NUM_39) : gpio_pulldown_dis(GPIO_NUM_39);
+    if (up != ESP_OK || down != ESP_OK) {
+        ESP_LOGW(TAG, "Could not restore MISO pulls: %s / %s", esp_err_to_name(up),
+                 esp_err_to_name(down));
+    }
+}
+
 bool cp_ui_msp2807_detected(void) {
     return io && !transfer_failed && probe_panel_id(false) == ESP_OK;
 }
@@ -123,7 +153,7 @@ esp_err_t cp_ui_msp2807_open(void) {
     if (io) {
         return ESP_OK;
     }
-    const esp_lcd_panel_io_spi_config_t config = {
+    esp_lcd_panel_io_spi_config_t config = {
         .cs_gpio_num = CP_EXT_LCD_CS_GPIO,
         .dc_gpio_num = CP_EXT_LCD_DC_GPIO,
         .spi_mode = 0,
@@ -148,7 +178,24 @@ esp_err_t cp_ui_msp2807_open(void) {
     ESP_GOTO_ON_ERROR(gpio_set_level(CP_EXT_LCD_RESET_GPIO, 1), fail, TAG, "release LCD reset");
     vTaskDelay(pdMS_TO_TICKS(120));
     ESP_GOTO_ON_ERROR(esp_lcd_new_panel_io_spi(SPI2_HOST, &config, &io), fail, TAG, "attach LCD");
-    ESP_GOTO_ON_ERROR(probe_panel_id(true), fail, TAG, "read ILI9341 ID");
+    ret = probe_panel_id(true);
+    if (ret == ESP_ERR_NOT_FOUND) {
+        ESP_LOGW(TAG, "ID unrecognized at 5 MHz; checking at 500 kHz");
+        ESP_GOTO_ON_ERROR(esp_lcd_panel_io_del(io), fail, TAG, "detach 5 MHz LCD I/O");
+        io = NULL;
+        config.pclk_hz = 500000;
+        ESP_GOTO_ON_ERROR(esp_lcd_new_panel_io_spi(SPI2_HOST, &config, &io), fail, TAG,
+                          "attach 500 kHz LCD I/O");
+        ret = probe_panel_id(true);
+        if (ret == ESP_ERR_NOT_FOUND) {
+            uint8_t power_mode[4] __attribute__((aligned(4))) = {0};
+            esp_err_t power_err = esp_lcd_panel_io_rx_param(io, LCD_READ_POWER_MODE, power_mode, 1);
+            ESP_LOGW(TAG, "500 kHz ILI9341 power mode: %02x (%s)", power_mode[0],
+                     esp_err_to_name(power_err));
+            diagnose_panel_input();
+        }
+    }
+    ESP_GOTO_ON_ERROR(ret, fail, TAG, "read ILI9341 ID");
     claimed = true;
     const uint8_t format = 0x55;      // RGB565 on the MCU and RGB interfaces.
     const uint8_t orientation = 0x68; // Exchange axes, mirror X, BGR panel.
@@ -160,7 +207,7 @@ esp_err_t cp_ui_msp2807_open(void) {
                       "leave sleep");
     vTaskDelay(pdMS_TO_TICKS(120));
     cp_ui_ext_attach(send_band, NULL, true);
-    ESP_LOGI(TAG, "ILI9341 detected on SPI2");
+    ESP_LOGI(TAG, "ILI9341 detected on SPI2 at %d Hz", config.pclk_hz);
     return ESP_OK;
 
 fail:
