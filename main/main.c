@@ -822,15 +822,25 @@ static bool handle_zclaw_menu_key(cp_world_t *w, cp_key_t key) {
     return true;
 }
 
-static bool run_note_cell(cp_world_t *w, int index, bool advance_after) {
+static bool run_note_cell(cp_world_t *w, int index, bool run_down) {
     cp_qjs_result_t result = {0};
     bool handled = false;
     bool ok = false;
+    if (run_down && index >= 0) {
+        while (index < g_note.count && !cp_note_is_code_cell(&g_note.cells[index]))
+            index++;
+    }
     if (index >= 0 && index < g_note.count && cp_note_is_code_cell(&g_note.cells[index])) {
         cp_music_prepare_qjs(w, CP_QJS_NOTE);
         cp_ui_prepare_qjs(w, CP_QJS_NOTE);
         int blocked = w->pin_blocked_count;
-        ok = cp_note_eval_cell(&g_note, w, index, advance_after, NULL, &result);
+        cp_music_note_cue(CP_CUE_START);
+        ok = cp_note_eval_cell(&g_note, w, index, run_down, NULL, &result);
+        cp_music_note_cue(ok ? CP_CUE_SUCCESS : CP_CUE_ERROR);
+        if (result.rejected_by_core)
+            cp_ui_notify(CP_NOTIFY_WARN, "JS BUSY");
+        else
+            index = g_note.cursor;
         handled = !result.rejected_by_core;
         notify_pin_guard(w, blocked);
         sync_watch_world(w);
@@ -899,6 +909,7 @@ static bool open_note_from_shelf(cp_world_t *w, const char *path, bool from_sd) 
             stat(path, &info) == 0 || errno != ENOENT) {
             return false;
         }
+        cp_note_reset_session(&g_note);
         cp_note_init(&g_note);
         w->note_cells = g_note.count;
         w->note_cursor = g_note.cursor;
@@ -967,10 +978,18 @@ static bool handle_note_key(cp_world_t *w, cp_key_event_t event) {
         changed = cp_note_insert_at_caret(&g_note, "\n", 1);
     } else if (key == CP_KEY_ERASE) {
         changed = cp_note_erase_at_caret(&g_note);
-    } else if (key == CP_KEY_NOTE_RUN_NEXT && !cp_note_is_code_cell(&g_note.cells[g_note.cursor])) {
-        bool at_end = g_note.cursor + 1 == g_note.count;
-        changed =
-            at_end ? cp_note_add_cell(&g_note, w, "") >= 0 : cp_note_move_cursor(&g_note, w, 1);
+    } else if (key == CP_KEY_NOTE_NEW) {
+        changed = cp_note_add_cell(&g_note, w, "") >= 0;
+        if (!changed)
+            cp_ui_notify(CP_NOTIFY_WARN, "NOTE FULL");
+    } else if (key == CP_KEY_NOTE_RESET) {
+        cp_note_reset_session(&g_note);
+        sync_watch_world(w);
+        cp_ui_notify(CP_NOTIFY_OK, "JS RESET");
+        return true;
+    } else if (key == CP_KEY_NOTE_NAMES) {
+        cp_note_next_name(&g_note);
+        changed = true;
     } else if (key == CP_KEY_NOTE_RUN || key == CP_KEY_NOTE_RUN_NEXT) {
         return run_note_cell(w, g_note.cursor, key == CP_KEY_NOTE_RUN_NEXT);
     } else {
@@ -1024,7 +1043,8 @@ static bool handle_key(cp_world_t *w, cp_key_event_t event) {
         return toggle_signage(w);
     }
     if (w->screen == CP_SCREEN_NOTE &&
-        (key == CP_KEY_NOTE_SAVE || key == CP_KEY_NOTE_RUN || key == CP_KEY_NOTE_RUN_NEXT) &&
+        (key == CP_KEY_NOTE_NEW || key == CP_KEY_NOTE_RESET || key == CP_KEY_NOTE_SAVE ||
+         key == CP_KEY_NOTE_RUN || key == CP_KEY_NOTE_RUN_NEXT) &&
         note_has_preedit()) {
         cp_ui_notify(CP_NOTIFY_WARN, "FINISH CONVERSION");
         return false;
@@ -1103,6 +1123,8 @@ static bool handle_key(cp_world_t *w, cp_key_event_t event) {
             return false;
         }
         bool was_note = w->screen == CP_SCREEN_NOTE;
+        if (was_note)
+            cp_note_reset_session(&g_note);
         bool applied = apply_ui_event(w, CP_EV_GO_BACK);
         if (applied && was_note) {
             cp_media_leave_note();
@@ -1191,6 +1213,9 @@ static cp_key_event_t parse_emu_key(const char *line) {
         [CP_KEY_MUSIC] = "MUSIC",
         [CP_KEY_ERASE] = "ERASE",
         [CP_KEY_EXT_LCD] = "EXT_LCD",
+        [CP_KEY_NOTE_NAMES] = "NAMES",
+        [CP_KEY_NOTE_NEW] = "NEW",
+        [CP_KEY_NOTE_RESET] = "JSRESET",
         [CP_KEY_NOTE_RUN] = "RUN",
         [CP_KEY_NOTE_RUN_NEXT] = "RUNNEXT",
         [CP_KEY_NOTE_HOME] = "HOME",
@@ -1316,6 +1341,7 @@ static void handle_line(cp_world_t *w, char *line) {
     if (strcmp(cmd, "RESET") == 0) {
         bool active = g_watch != NULL;
         cp_qjs_watch_stop(&g_watch);
+        cp_note_reset_session(&g_note);
         cp_wifi_menu_reset();
         cp_books_close();
         cp_music_reset(default_settings.volume);
@@ -1627,7 +1653,9 @@ static void handle_line(cp_world_t *w, char *line) {
                 emit_state(cmd, toggle_signage(w), w);
                 return;
             }
-            if (g_watch && ev.kind == CP_EV_QJS_FINISH) {
+            if (ev.kind == CP_EV_GO_BACK || ev.kind == CP_EV_NOTE_SHARE_TO_AGENT)
+                cp_note_reset_session(&g_note);
+            if ((g_watch || g_note.session) && ev.kind == CP_EV_QJS_FINISH) {
                 emit_state(cmd, false, w);
                 return;
             }

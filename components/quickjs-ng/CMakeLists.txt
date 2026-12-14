@@ -11,7 +11,7 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     endif()
     add_custom_command(OUTPUT "${qjs_source}"
         COMMAND "${python}" "${overlay}" "${qjs_source}" ${arena_profile}
-        DEPENDS "${overlay}" "${CMAKE_CURRENT_SOURCE_DIR}/upstream/quickjs.c"
+        DEPENDS "${overlay}" "${CMAKE_CURRENT_SOURCE_DIR}/note_session.inc" "${CMAKE_CURRENT_SOURCE_DIR}/upstream/quickjs.c"
         VERBATIM)
 endif()
 

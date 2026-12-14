@@ -165,6 +165,13 @@ typedef struct {
     char stdout_buf[CP_QJS_MAX_STDOUT_LEN];
 } cp_qjs_result_t;
 
+typedef struct cp_qjs_session cp_qjs_session_t;
+bool cp_qjs_session_eval(cp_qjs_session_t **session, cp_world_t *world, const char *code, int index,
+                         const cp_qjs_opts_t *opts, cp_qjs_result_t *out);
+void cp_qjs_session_names(cp_qjs_session_t *session, size_t skip, char *names, size_t capacity);
+void cp_qjs_session_close(cp_qjs_session_t **session);
+bool cp_qjs_is_api(const char *text, size_t len);
+
 typedef struct cp_qjs_watch cp_qjs_watch_t;
 
 /* Cardputer ADV internal bus pin classification (LCD/SD/KB/I2S). */

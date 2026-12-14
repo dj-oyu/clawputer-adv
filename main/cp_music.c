@@ -67,6 +67,8 @@ typedef struct {
 #ifndef CONFIG_CLAWPUTER_QEMU
     music_perf_t perf;
 #endif
+    atomic_uint pending_cues;
+    unsigned cue, cue_frame;
     atomic_bool stopping;
     atomic_uint position_ms;
     atomic_uint level;
@@ -87,6 +89,48 @@ static cp_ui_music_t view = {.volume = 60};
 static uint8_t volume_before;
 
 static void playback_task(void *arg);
+
+/* Triangle wave with a short envelope. Mix on the worker when it owns I2S. */
+static int cue_sample(unsigned cue, unsigned frame, unsigned rate) {
+    unsigned length = rate / 25;
+    unsigned step = frame / length;
+    if (step >= (cue == CP_CUE_START ? 1u : 2u))
+        return 0;
+    unsigned hz = cue == CP_CUE_START     ? 660
+                  : cue == CP_CUE_SUCCESS ? (step ? 1320 : 880)
+                                          : (step ? 220 : 330);
+    unsigned i = frame % length;
+    int phase = (int)((i * hz % rate) * 4096 / rate);
+    int envelope = (int)(i < length - i ? i : length - i);
+    int ramp = (int)length / 6;
+    return (abs(phase - 2048) - 1024) * 5 * (envelope < ramp ? envelope : ramp) / ramp;
+}
+
+void cp_music_note_cue(cp_note_cue_t cue) {
+#ifndef CONFIG_CLAWPUTER_QEMU
+    if (!view.volume)
+        return;
+    if (stream) {
+        atomic_fetch_or(&stream->pending_cues, 1u << cue);
+        return;
+    }
+    if (cp_audio_output_prepare() != ESP_OK)
+        return;
+    enum { RATE = 32000, BLOCK = 128 };
+    int16_t pcm[BLOCK * 2];
+    unsigned frames = (cue == CP_CUE_START ? RATE / 25 : 2 * RATE / 25);
+    for (unsigned base = 0; base < frames + CP_AUDIO_OUTPUT_DMA_FRAMES; base += BLOCK) {
+        for (unsigned i = 0; i < BLOCK; i++)
+            pcm[2 * i] = pcm[2 * i + 1] =
+                (int16_t)(cue_sample(cue, base + i, RATE) * view.volume / 100);
+        if (cp_audio_output_write(pcm, BLOCK, RATE) != ESP_OK)
+            break;
+    }
+    cp_audio_output_stop();
+#else
+    (void)cue;
+#endif
+}
 
 static void publish(const char *status) {
     atomic_store(&playback_volume, view.volume);
@@ -187,6 +231,7 @@ static bool open_stream(const cp_world_t *world) {
         done = xSemaphoreCreateBinaryStatic(&done_storage);
     }
     stream->cursor = saved;
+    atomic_init(&stream->pending_cues, 0);
     atomic_init(&stream->stopping, false);
     atomic_init(&stream->position_ms, (unsigned)(saved.position_us / 1000));
     atomic_init(&stream->progress, paused_progress);
@@ -566,6 +611,23 @@ static const char *play_frame(music_stream_t *playing, uint64_t now) {
         }
     }
     uint32_t rate = playing->decoder.sample_rate;
+    for (int i = 0; i < frames; i++) {
+        if (!playing->cue) {
+            unsigned pending = atomic_load(&playing->pending_cues);
+            if (!pending)
+                break;
+            playing->cue = (unsigned)__builtin_ctz(pending);
+            atomic_fetch_and(&playing->pending_cues, ~(1u << playing->cue));
+            playing->cue_frame = 0;
+        }
+        int tone = cue_sample(playing->cue, playing->cue_frame++, rate) * volume / 100;
+        for (int j = 2 * i; j <= 2 * i + 1; j++) {
+            int sample = playing->pcm[j] + tone;
+            playing->pcm[j] = (int16_t)(sample > 32767 ? 32767 : sample < -32768 ? -32768 : sample);
+        }
+        if (playing->cue_frame >= 2 * (rate / 25))
+            playing->cue = 0;
+    }
 #ifndef CONFIG_CLAWPUTER_QEMU
     const uint64_t write_start_us = esp_timer_get_time();
 #endif

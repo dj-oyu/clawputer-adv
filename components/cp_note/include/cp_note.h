@@ -31,7 +31,15 @@ typedef struct {
     uint16_t caret; /* UTF-8 byte offset in the selected cell's source. */
     bool dirty;
     bool save_failed;
+    /* Transient. Only the original editor owns the VM, never UI snapshots. */
+    cp_qjs_session_t *session;
+    char names[CP_NOTE_MAX_SOURCE + 8];
+    uint16_t name_offset;
 } cp_note_t;
+
+enum { CP_INK_PLAIN, CP_INK_API, CP_INK_KEY, CP_INK_STRING, CP_INK_LITERAL, CP_INK_JSON };
+/* Byte-indexed colors for a cell body or an output line. */
+void cp_note_highlight(const char *text, bool code, uint8_t ink[CP_NOTE_MAX_SOURCE]);
 
 void cp_note_init(cp_note_t *n);
 bool cp_note_is_code_cell(const cp_note_cell_t *cell);
@@ -47,11 +55,11 @@ bool cp_note_caret_line_edge(cp_note_t *n, bool end);
 bool cp_note_insert_at_caret(cp_note_t *n, const char *utf8, size_t len);
 bool cp_note_erase_at_caret(cp_note_t *n);
 
-/* Evaluate target_idx using Option A (top-down replay of code cells 0..target_idx
- * in an ephemeral 0KB-idle QuickJS VM).
- * advance_after=false -> F5 (stay on cell)
- * advance_after=true  -> Shift+Enter (advance cursor, appending cell at end if room) */
-bool cp_note_eval_cell(cp_note_t *n, cp_world_t *w, int target_idx, bool advance_after,
+/* Initialize before loading. Close before discarding or reinitializing a note.
+ * The world and HAL options' user data must outlive the session. */
+void cp_note_next_name(cp_note_t *n);
+void cp_note_reset_session(cp_note_t *n);
+bool cp_note_eval_cell(cp_note_t *n, cp_world_t *w, int target_idx, bool run_down,
                        const cp_qjs_opts_t *opts, cp_qjs_result_t *out_res);
 
 /* Format notebook (source + immutable => outputs) for AI sharing (Ctrl+A). */

@@ -1448,50 +1448,75 @@ typedef struct {
     int argc;
 } cp_qjs_binding_t;
 
+static const struct {
+    const char *name;
+    const cp_qjs_binding_t bindings[7]; /* Up to six functions and a sentinel. */
+} modules[] = {
+    {NULL,
+     {{"print", js_print, 1},
+      {"setTimeout", js_set_timeout, 2},
+      {"setInterval", js_set_interval, 2},
+      {"clearTimeout", js_clear_timer, 1},
+      {"clearInterval", js_clear_timer, 1},
+      {"sleep", js_sleep, 1},
+      {0}}},
+    {"console",
+     {{"log", js_print, 1},
+      {"info", js_print, 1},
+      {"warn", js_print, 1},
+      {"error", js_print, 1},
+      {0}}},
+    {"esp",
+     {{"info", js_esp_info, 0},
+      {"heap", js_esp_heap, 0},
+      {"uptimeUs", js_esp_uptime_us, 0},
+      {"pins", js_esp_pins, 0},
+      {"battery", js_esp_battery, 0},
+      {"notify", js_esp_notify, 1},
+      {0}}},
+    {"gpio",
+     {{"config", js_gpio_config, 1},
+      {"get", js_gpio_get, 1},
+      {"set", js_gpio_set, 2},
+      {"isReserved", js_gpio_is_reserved, 1},
+      {0}}},
+    {"ledc",
+     {{"timer", js_ledc_timer, 1},
+      {"channel", js_ledc_channel, 1},
+      {"setDuty", js_ledc_set_duty, 2},
+      {"getDuty", js_ledc_get_duty, 1},
+      {"stop", js_ledc_stop, 2},
+      {0}}},
+    {"i2c", {{"bus", js_i2c_bus, 1}, {0}}},
+    {"adc", {{"readMv", js_adc_read_mv, 2}, {0}}},
+};
+bool cp_qjs_is_api(const char *text, size_t len) {
+    if (len == 9 && !memcmp(text, "ledc.fade", len))
+        return true;
+    if (len == 13 && !memcmp(text, "gpio.waitEdge", len))
+        return true;
+    for (size_t i = 0; i < sizeof(modules) / sizeof(modules[0]); i++) {
+        const char *module = modules[i].name;
+        size_t offset = 0;
+        if (module) {
+            offset = strlen(module);
+            if (len < offset || memcmp(text, module, offset))
+                continue;
+            if (len == offset)
+                return true;
+            if (text[offset++] != '.')
+                continue;
+        }
+        for (const cp_qjs_binding_t *b = modules[i].bindings; b->name; b++) {
+            if (strlen(b->name) == len - offset && !memcmp(text + offset, b->name, len - offset))
+                return true;
+        }
+    }
+    return false;
+}
+
 static bool install_sandbox_globals(JSContext *ctx) {
     const cp_qjs_exec_ctx_t *ec = JS_GetContextOpaque(ctx);
-    static const struct {
-        const char *name;
-        const cp_qjs_binding_t bindings[7]; /* Up to six functions and a sentinel. */
-    } modules[] = {
-        {NULL,
-         {{"print", js_print, 1},
-          {"setTimeout", js_set_timeout, 2},
-          {"setInterval", js_set_interval, 2},
-          {"clearTimeout", js_clear_timer, 1},
-          {"clearInterval", js_clear_timer, 1},
-          {"sleep", js_sleep, 1},
-          {0}}},
-        {"console",
-         {{"log", js_print, 1},
-          {"info", js_print, 1},
-          {"warn", js_print, 1},
-          {"error", js_print, 1},
-          {0}}},
-        {"esp",
-         {{"info", js_esp_info, 0},
-          {"heap", js_esp_heap, 0},
-          {"uptimeUs", js_esp_uptime_us, 0},
-          {"pins", js_esp_pins, 0},
-          {"battery", js_esp_battery, 0},
-          {"notify", js_esp_notify, 1},
-          {0}}},
-        {"gpio",
-         {{"config", js_gpio_config, 1},
-          {"get", js_gpio_get, 1},
-          {"set", js_gpio_set, 2},
-          {"isReserved", js_gpio_is_reserved, 1},
-          {0}}},
-        {"ledc",
-         {{"timer", js_ledc_timer, 1},
-          {"channel", js_ledc_channel, 1},
-          {"setDuty", js_ledc_set_duty, 2},
-          {"getDuty", js_ledc_get_duty, 1},
-          {"stop", js_ledc_stop, 2},
-          {0}}},
-        {"i2c", {{"bus", js_i2c_bus, 1}, {0}}},
-        {"adc", {{"readMv", js_adc_read_mv, 2}, {0}}},
-    };
     JSValue global = JS_GetGlobalObject(ctx);
     if (JS_IsException(global))
         return false;
@@ -1877,6 +1902,120 @@ static cp_qjs_progress_t pump_cell(cp_qjs_vm_t *vm, JSValue value, int cell, boo
     }
 }
 
+static bool eval_one(cp_qjs_vm_t *vm, const char *code, size_t i, bool last) {
+    bool ok;
+    char filename[32];
+    snprintf(filename, sizeof(filename), "<cell:%zu>", i);
+    JSValue value = JS_Eval(vm->ctx, code, strlen(code), filename, JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(value)) {
+        record_error(vm, vm->ctx, (int)i);
+        ok = false;
+    } else {
+        uint32_t wait_ms = 0u;
+        cp_qjs_progress_t state;
+        while ((state = pump_cell(vm, value, (int)i, last, false, &wait_ms)) == QJS_WAIT) {
+            exec_sleep_ms(&vm->exec, wait_ms);
+        }
+        ok = state == QJS_DONE;
+    }
+    JS_FreeValue(vm->ctx, value);
+    return ok;
+}
+
+struct cp_qjs_session {
+    cp_qjs_vm_t vm;
+    cp_qjs_result_t result;
+};
+
+extern void cp_js_visit_bindings(JSContext *, void (*)(void *, const char *, bool, bool), void *);
+extern void cp_js_clear_jobs(JSRuntime *);
+
+typedef struct {
+    char *buffer;
+    size_t left;
+    size_t skip;
+} name_list_t;
+
+static void append_binding(void *opaque, const char *name, bool function, bool lexical) {
+    name_list_t *list = opaque;
+    size_t len = strlen(name);
+    if (!list->left || !len || (!lexical && cp_qjs_is_api(name, len)))
+        return;
+    if (list->skip) {
+        list->skip--;
+        return;
+    }
+    size_t size = len + (function ? 2 : 0) + 1;
+    if (size + 4 > list->left) {
+        if (list->left >= 4)
+            strcpy(list->buffer, "...");
+        list->left = 0;
+        return;
+    }
+    snprintf(list->buffer, list->left, "%s%s ", name, function ? "()" : "");
+    list->buffer += size;
+    list->left -= size;
+}
+
+void cp_qjs_session_names(cp_qjs_session_t *session, size_t skip, char *names, size_t capacity) {
+    if (!capacity)
+        return;
+    names[0] = 0;
+    if (session) {
+        name_list_t list = {names, capacity, skip};
+        cp_js_visit_bindings(session->vm.ctx, append_binding, &list);
+    }
+}
+
+void cp_qjs_session_close(cp_qjs_session_t **session) {
+    if (!*session)
+        return;
+    finish_vm(&(*session)->vm, (*session)->result.ok);
+    free(*session);
+    *session = NULL;
+}
+
+bool cp_qjs_session_eval(cp_qjs_session_t **session, cp_world_t *world, const char *code, int index,
+                         const cp_qjs_opts_t *opts, cp_qjs_result_t *out) {
+    cp_qjs_session_t *s = *session;
+    if (!s) {
+        s = calloc(1, sizeof(*s));
+        if (!s) {
+            *out = (cp_qjs_result_t){.failed_cell = index, .error = "No memory for Notes"};
+            return false;
+        }
+        if (!start_vm(&s->vm, world, CP_QJS_NOTE, opts, &s->result)) {
+            *out = s->result;
+            free(s);
+            return false;
+        }
+        *session = s;
+    } else {
+        memset(&s->result, 0, sizeof(s->result));
+        s->result.failed_cell = -1;
+    }
+    cp_qjs_vm_t *vm = &s->vm;
+    cp_qjs_exec_ctx_t *ec = &vm->exec;
+    ec->timed_out = ec->cancelled = false;
+    ec->start_ms = exec_now_ms(ec);
+    ec->deadline_ms = ec->start_ms + ec->opts.timeout_ms;
+    JS_UpdateStackTop(vm->rt);
+    bool ok = eval_one(vm, code, (size_t)index, true);
+    free_all_timers(vm->ctx, ec);
+    cp_js_clear_jobs(vm->rt);
+    JS_ResetUncatchableError(vm->ctx);
+    JS_RunGC(vm->rt);
+    JSMemoryUsage usage;
+    JS_ComputeMemoryUsage(vm->rt, &usage);
+    s->result.mem_used_bytes = usage.malloc_size;
+    s->result.backing_peak_bytes = vm->backing.peak_bytes;
+    s->result.backing_retained_bytes = vm->backing.live_bytes;
+    s->result.elapsed_ms = (uint32_t)(exec_now_ms(ec) - ec->start_ms);
+    s->result.ok = ok;
+    *out = s->result;
+    return ok;
+}
+
 bool cp_qjs_eval_cells(cp_world_t *world, cp_qjs_owner_t owner, const char *const *cells,
                        size_t count, const cp_qjs_opts_t *opts, cp_qjs_result_t *out) {
     if (!world || !out || (!cells && count > 0u)) {
@@ -1889,22 +2028,7 @@ bool cp_qjs_eval_cells(cp_world_t *world, cp_qjs_owner_t owner, const char *cons
     bool ok = true;
     for (size_t i = 0; i < count && ok; i++) {
         const char *code = cells[i] ? cells[i] : "";
-        char filename[32];
-        snprintf(filename, sizeof(filename), "<cell:%zu>", i);
-        JSValue value = JS_Eval(vm.ctx, code, strlen(code), filename, JS_EVAL_TYPE_GLOBAL);
-        if (JS_IsException(value)) {
-            record_error(&vm, vm.ctx, (int)i);
-            ok = false;
-        } else {
-            uint32_t wait_ms = 0u;
-            cp_qjs_progress_t state;
-            while ((state = pump_cell(&vm, value, (int)i, i + 1u == count, false, &wait_ms)) ==
-                   QJS_WAIT) {
-                exec_sleep_ms(&vm.exec, wait_ms);
-            }
-            ok = state == QJS_DONE;
-        }
-        JS_FreeValue(vm.ctx, value);
+        ok = eval_one(&vm, code, i, i + 1u == count);
     }
     finish_vm(&vm, ok);
     return ok;

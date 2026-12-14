@@ -165,6 +165,12 @@ static cp_key_event_t decode_key(uint8_t event) {
     if (ctrl_held && (ch == 's' || ch == 'S')) {
         key = CP_KEY_NOTE_SAVE;
     }
+    if (ctrl_held && (ch == 'n' || ch == 'N'))
+        key = CP_KEY_NOTE_NEW;
+    if (ctrl_held && (ch == 'i' || ch == 'I'))
+        key = CP_KEY_NOTE_NAMES;
+    if (ctrl_held && (ch == 'r' || ch == 'R'))
+        key = CP_KEY_NOTE_RESET;
     char text = !fn_held && !opt_held && !ctrl_held && ch >= 32 && ch <= 126 ? ch : '\0';
     return (cp_key_event_t){key, text};
 }

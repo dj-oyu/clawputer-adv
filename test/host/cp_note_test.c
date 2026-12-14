@@ -26,7 +26,7 @@ static int g_fail = 0;
         }                                                                                          \
     } while (0)
 
-static void test_starter_replay_and_f5_vs_shift_enter(void) {
+static void test_explicit_cell_and_run_down(void) {
     cp_world_t w;
     cp_note_t note;
     cp_init(&w);
@@ -37,23 +37,17 @@ static void test_starter_replay_and_f5_vs_shift_enter(void) {
     CHECK(!cp_note_is_code_cell(&note.cells[0]), "cell 0 is markdown");
     CHECK(!cp_note_eval_cell(&note, &w, 0, false, NULL, NULL), "eval on text cell returns false");
 
-    /* Cell 2 references `vref` defined in Cell 1 (Option A top-down replay) */
     cp_qjs_result_t r;
-    CHECK(cp_note_eval_cell(&note, &w, 2, false, NULL, &r), "F5 on cell 2 succeeds via replay");
-    CHECK(note.cells[2].has_output && !note.cells[2].output_is_error,
-          "immutable => output recorded");
-    CHECK(strcmp(note.cells[2].output, "1.65V") == 0, "cell 2 computed 1.65V from cell 1 vref");
-    CHECK(note.cursor == 2 && w.note_cursor == 2, "F5 keeps both cursors on cell 2");
-    CHECK(cp_note_move_cursor(&note, &w, -1), "move up after running a non-current cell");
-    CHECK(note.cursor == 1 && w.note_cursor == 1, "cell selection stays in sync");
-    CHECK(w.qjs == CP_QJS_NONE, "VM freed (0KB idle)");
-
-    /* Shift+Enter on last cell evaluates AND appends a new blank cell */
-    CHECK(cp_note_eval_cell(&note, &w, 2, true, NULL, &r), "Shift+Enter on last cell succeeds");
-    CHECK(note.count == 4, "Shift+Enter appended cell 3");
-    CHECK(note.cursor == 3, "cursor moved to new cell 3");
-    CHECK(w.note_cells == 4 && w.note_cursor == 3, "cp_core synced with cp_note");
-    CHECK(cp_safety_ok(&w), "safety holds");
+    CHECK(!cp_note_eval_cell(&note, &w, 2, false, NULL, &r) && strstr(r.error, "ReferenceError"),
+          "no implicit execution of earlier cells");
+    CHECK(!note.cells[1].has_output && !note.names[0], "unexecuted declarations hidden");
+    CHECK(cp_note_eval_cell(&note, &w, 1, true, NULL, &r), "run from here");
+    CHECK(!strcmp(note.cells[1].output, "3300") && !strcmp(note.cells[2].output, "1.65V"),
+          "individual outputs");
+    CHECK(note.count == 3 && note.cursor == 2 && w.note_cursor == 2, "stop at last code cell");
+    CHECK(!strcmp(note.names, "vref "), "only user bindings");
+    cp_note_reset_session(&note);
+    CHECK(w.qjs == CP_QJS_NONE && !note.names[0], "session released");
 }
 
 static void test_edit_code_cell_and_exception_output(void) {
@@ -65,6 +59,8 @@ static void test_edit_code_cell_and_exception_output(void) {
 
     /* Edit cell 1 to change vref -> 5.0, then re-eval cell 2 */
     CHECK(cp_note_set_cell(&note, 1, "= const vref = 5.0; vref"), "edit cell 1");
+    CHECK(cp_note_eval_cell(&note, &w, 1, false, NULL, NULL), "execute definition");
+    CHECK(cp_note_set_cell(&note, 1, "= throw 123"), "edit without running");
     CHECK(cp_note_eval_cell(&note, &w, 2, false, NULL, NULL), "re-eval cell 2");
     CHECK(strcmp(note.cells[2].output, "2.50V") == 0, "cell 2 reflects edited cell 1");
 
@@ -76,6 +72,7 @@ static void test_edit_code_cell_and_exception_output(void) {
     CHECK(strstr(note.cells[3].output, "EACCES") != NULL, "EACCES recorded in => output");
     CHECK(w.pin_blocked_count == 1, "cp_core recorded blocked pin");
     CHECK(cp_safety_ok(&w), "safety holds");
+    cp_note_reset_session(&note);
 }
 
 static void test_export_text_includes_immutable_outputs(void) {
@@ -92,6 +89,7 @@ static void test_export_text_includes_immutable_outputs(void) {
     CHECK(strstr(buf, "# Field Notes") != NULL, "markdown cell exported");
     CHECK(strstr(buf, "=> 3300") != NULL, "immutable => 3300 output exported");
     CHECK(cp_safety_ok(&w), "safety holds");
+    cp_note_reset_session(&note);
 }
 
 static void test_serialize_and_file_persistence_utf8(void) {
@@ -133,6 +131,7 @@ static void test_serialize_and_file_persistence_utf8(void) {
               strstr(loaded.cells[3].output, "ReferenceError") != NULL,
           "cell 3 error output restored");
     CHECK(cp_safety_ok(&w2), "safety holds after load");
+    cp_note_reset_session(&note);
 }
 
 static void test_caret_preserves_utf8_lines_and_output(void) {
@@ -173,6 +172,7 @@ static void test_caret_preserves_utf8_lines_and_output(void) {
     CHECK(cp_note_eval_cell(&note, &w, 1, false, NULL, NULL), "run edited code");
     CHECK(!note.cells[1].output_stale && strcmp(note.cells[1].output, "5") == 0,
           "only execution updates output and clears its previous-result label");
+    cp_note_reset_session(&note);
 }
 
 static void test_full_notebook_survives_replace_failure(void) {
@@ -198,6 +198,7 @@ static void test_full_notebook_survives_replace_failure(void) {
     note.count = 0;
     CHECK(!cp_note_save_file(&note, path), "refuse an invalid replacement");
     note.count = count;
+    cp_note_init(&loaded);
     CHECK(cp_note_load_file(&loaded, NULL, path), "load the previous complete notebook");
     remove(path);
     CHECK(loaded.count == note.count && loaded.cursor == note.cursor, "last cell survived");
@@ -209,9 +210,75 @@ static void test_full_notebook_survives_replace_failure(void) {
     CHECK(!loaded.dirty && !loaded.save_failed, "reopened notebook starts saved");
 }
 
+static void test_session_and_error_stop(void) {
+    cp_world_t w;
+    cp_note_t note;
+    cp_qjs_result_t r;
+    cp_init(&w);
+    cp_note_init(&note);
+    CHECK(cp_apply(&w, (cp_event_t){CP_EV_OPEN_NOTE, 0, 0}), "open note");
+    cp_note_set_cell(
+        &note, 0,
+        "= let x=0; function inc(){let local=1;return x+=local}; var y=4; print('first')");
+    cp_note_set_cell(&note, 1, "# skip");
+    cp_note_set_cell(&note, 2, "= print(inc())");
+    cp_note_add_cell(&note, &w,
+                     "= Promise.resolve().then(()=>x=99);throw Error('stop');const later=9");
+    cp_note_add_cell(&note, &w, "= x");
+    CHECK(!cp_note_eval_cell(&note, &w, 0, true, NULL, &r), "error halts sequence");
+    CHECK(note.cursor == 3 && w.note_cursor == 3 && r.failed_cell == 3, "error location");
+    CHECK(!note.cells[1].has_output && !note.cells[4].has_output, "skip text and stop before next");
+    CHECK(!strcmp(note.cells[0].output, "first") && !strcmp(note.cells[2].output, "1"),
+          "stdout isolated");
+    CHECK(strstr(note.names, "x ") && strstr(note.names, "inc() ") && strstr(note.names, "y ") &&
+              !strstr(note.names, "local") && !strstr(note.names, "later"),
+          "initialized global bindings only");
+    CHECK(cp_note_eval_cell(&note, &w, 2, false, NULL, &r) && !strcmp(note.cells[2].output, "2"),
+          "state survives errors without replay or queued work");
+    cp_note_set_cell(&note, 2, "= var z=()=>42; y=inc; z()");
+    CHECK(cp_note_eval_cell(&note, &w, 2, false, NULL, &r) && strstr(note.names, "y() ") &&
+              strstr(note.names, "z() "),
+          "function types follow live values");
+    cp_note_next_name(&note);
+    CHECK(note.name_offset == 1 && !strstr(note.names, "x "), "scroll to next binding");
+    cp_note_reset_session(&note);
+    CHECK(!cp_note_eval_cell(&note, &w, 4, false, NULL, &r) && strstr(r.error, "ReferenceError"),
+          "fresh scope");
+    cp_note_reset_session(&note);
+}
+
+static void test_highlight(void) {
+    uint8_t ink[CP_NOTE_MAX_SOURCE];
+    const char *js = "esp.info(); gpio.waitEdge(1); ledc.fade(); adc.readMv(); esp.inof(); "
+                     "'gpio.get()'; // sleep";
+    cp_note_highlight(js, true, ink);
+    CHECK(ink[0] == CP_INK_API && ink[strstr(js, "waitEdge") - js] == CP_INK_API &&
+              ink[strstr(js, "fade") - js] == CP_INK_API &&
+              ink[strstr(js, "readMv") - js] == CP_INK_API,
+          "API methods");
+    CHECK(!ink[strstr(js, "inof") - js] && !ink[strstr(js, "get") - js] &&
+              !ink[strstr(js, "sleep") - js],
+          "skip typo/string/comment");
+    const char *json = "{\n \"key\": [true, null, -1.2e-4,\"ok\\\"!\",{}]}";
+    cp_note_highlight(json, false, ink);
+    CHECK(ink[4] == CP_INK_KEY && ink[strstr(json, "true") - json] == CP_INK_LITERAL &&
+              ink[strstr(json, "ok") - json] == CP_INK_STRING,
+          "JSON tokens");
+    const char *bad[] = {"[0,]", "{\"x\":01}", "\"\\u123\"", "[true] !", "{unquoted:1}", "[1e]"};
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+        cp_note_highlight(bad[i], false, ink);
+        for (size_t j = 0; j < strlen(bad[i]); j++)
+            CHECK(!ink[j], "invalid JSON uncolored");
+    }
+    cp_note_highlight("print({\"a\":1})", true, ink);
+    CHECK(ink[0] == CP_INK_API && ink[8] == CP_INK_KEY, "inline JSON");
+}
+
 int main(void) {
-    printf("cp_note host tests (cell notebook + Option A replay):\n");
-    RUN_TEST(test_starter_replay_and_f5_vs_shift_enter);
+    printf("cp_note host tests (explicit notebook execution):\n");
+    RUN_TEST(test_highlight);
+    RUN_TEST(test_session_and_error_stop);
+    RUN_TEST(test_explicit_cell_and_run_down);
     RUN_TEST(test_edit_code_cell_and_exception_output);
     RUN_TEST(test_export_text_includes_immutable_outputs);
     RUN_TEST(test_serialize_and_file_persistence_utf8);

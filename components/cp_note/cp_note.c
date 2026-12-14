@@ -1,5 +1,6 @@
 #include "cp_note.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,6 +8,158 @@
 #ifdef _WIN32
 #include <windows.h>
 #endif
+
+static const char *json_string_end(const char *p) {
+    while (*++p != '"') {
+        if ((unsigned char)*p < 32)
+            return NULL;
+        if (*p == '\\') {
+            if (*++p == 'u') {
+                for (int i = 0; i < 4; i++)
+                    if (!isxdigit((unsigned char)*++p))
+                        return NULL;
+            } else if (!*p || !strchr("\"\\/bfnrt", *p))
+                return NULL;
+        }
+    }
+    return p + 1;
+}
+
+static const char *json_literal_end(const char *p) {
+    if (!strncmp(p, "true", 4) || !strncmp(p, "null", 4))
+        return p + 4;
+    if (!strncmp(p, "false", 5))
+        return p + 5;
+    if (*p == '-')
+        p++;
+    if (*p == '0')
+        p++;
+    else {
+        if (!isdigit((unsigned char)*p))
+            return NULL;
+        p += strspn(p, "0123456789");
+    }
+    if (*p == '.') {
+        if (!isdigit((unsigned char)*++p))
+            return NULL;
+        p += strspn(p, "0123456789");
+    }
+    if (*p == 'e' || *p == 'E') {
+        p++;
+        if (*p == '+' || *p == '-')
+            p++;
+        if (!isdigit((unsigned char)*p))
+            return NULL;
+        p += strspn(p, "0123456789");
+    }
+    return p;
+}
+
+/* Bounded by the cell byte limit. Avoid recursive descent on the display task. */
+static const char *json_colors(const char *s, uint8_t *ink) {
+    char close[CP_NOTE_MAX_SOURCE];
+    unsigned depth = 0;
+    enum { VALUE, KEY, COLON, AFTER } state = VALUE;
+    const char *p = s;
+    for (;;) {
+        p += strspn(p, " \t\r\n");
+        const char *start = p;
+        int color = CP_INK_JSON;
+        if (!*p)
+            return NULL;
+        if (state == AFTER) {
+            if (*p == close[depth - 1]) {
+                depth--;
+                p++;
+            } else if (*p == ',') {
+                state = close[depth - 1] == '}' ? KEY : VALUE;
+                p++;
+            } else
+                return NULL;
+        } else if (state == COLON) {
+            if (*p++ != ':')
+                return NULL;
+            state = VALUE;
+        } else if (*p == '"') {
+            color = state == KEY ? CP_INK_KEY : CP_INK_STRING;
+            p = json_string_end(p);
+            state = state == KEY ? COLON : AFTER;
+        } else if (state == KEY)
+            return NULL;
+        else if (*p == '{' || *p == '[') {
+            state = *p == '{' ? KEY : VALUE;
+            close[depth++] = *p++ == '{' ? '}' : ']';
+            p += strspn(p, " \t\r\n");
+            if (*p == close[depth - 1]) {
+                depth--;
+                p++;
+                state = AFTER;
+            }
+        } else {
+            p = json_literal_end(p);
+            color = CP_INK_LITERAL;
+            state = AFTER;
+        }
+        if (!p)
+            return NULL;
+        memset(ink + (start - s), color, p - start);
+        if (!depth)
+            return p;
+    }
+}
+
+static bool ident_byte(unsigned char c) { return isalnum(c) || c == '_' || c == '$' || c >= 128; }
+
+void cp_note_highlight(const char *text, bool code, uint8_t ink[CP_NOTE_MAX_SOURCE]) {
+    memset(ink, 0, CP_NOTE_MAX_SOURCE);
+    if (strlen(text) >= CP_NOTE_MAX_SOURCE)
+        return;
+    const char *end = json_colors(text, ink);
+    if (end && !end[strspn(end, " \t\r\n")])
+        return;
+    memset(ink, 0, CP_NOTE_MAX_SOURCE);
+    if (!code)
+        return;
+    for (const char *p = text; *p;) {
+        const char *start = p;
+        if (*p == '/' && p[1] == '/')
+            p += strcspn(p, "\n");
+        else if (*p == '/' && p[1] == '*') {
+            end = strstr(p + 2, "*/");
+            if (!end)
+                return;
+            p = end + 2;
+        } else if (*p == '\'' || *p == '"' || *p == '\x60') {
+            char quote = *p++;
+            while (*p && *p != quote) {
+                if (*p == '\\' && p[1])
+                    p++;
+                p++;
+            }
+            if (*p)
+                p++;
+        } else if (*p == '{' || *p == '[') {
+            end = json_colors(p, ink + (p - text));
+            if (end)
+                p = end;
+            else {
+                memset(ink + (p - text), 0, strlen(p));
+                p++;
+            }
+        } else if (ident_byte(*p)) {
+            while (ident_byte(*p))
+                p++;
+            if (*p == '.') {
+                p++;
+                while (ident_byte(*p))
+                    p++;
+            }
+            if ((start == text || start[-1] != '.') && cp_qjs_is_api(start, p - start))
+                memset(ink + (start - text), CP_INK_API, p - start);
+        } else
+            p++;
+    }
+}
 
 void cp_note_init(cp_note_t *n) {
     if (!n) {
@@ -293,27 +446,22 @@ bool cp_note_erase_at_caret(cp_note_t *n) {
     return true;
 }
 
-bool cp_note_eval_cell(cp_note_t *n, cp_world_t *w, int target_idx, bool advance_after,
-                       const cp_qjs_opts_t *opts, cp_qjs_result_t *out_res) {
-    if (!n || !w || target_idx < 0 || target_idx >= n->count) {
-        return false;
+void cp_note_next_name(cp_note_t *n) {
+    cp_qjs_session_names(n->session, ++n->name_offset, n->names, sizeof(n->names));
+    if (!n->names[0]) {
+        n->name_offset = 0;
+        cp_qjs_session_names(n->session, 0, n->names, sizeof(n->names));
     }
-    if (!cp_note_is_code_cell(&n->cells[target_idx])) {
-        return false;
-    }
+}
 
-    const char *replay[CP_NOTE_MAX_CELLS];
-    size_t replay_count = 0u;
-    for (int i = 0; i <= target_idx; i++) {
-        if (cp_note_is_code_cell(&n->cells[i])) {
-            replay[replay_count++] = cp_note_code_body(&n->cells[i]);
-        }
-    }
+void cp_note_reset_session(cp_note_t *n) {
+    cp_qjs_session_close(&n->session);
+    n->names[0] = 0;
+    n->name_offset = 0;
+}
 
-    cp_qjs_result_t local_res;
-    cp_qjs_result_t *res = out_res ? out_res : &local_res;
-    bool ok = cp_qjs_eval_cells(w, CP_QJS_NOTE, replay, replay_count, opts, res);
-
+static void store_output(cp_note_t *n, int target_idx, const cp_qjs_result_t *res) {
+    bool ok = res->ok;
     cp_note_cell_t *cell = &n->cells[target_idx];
     if (!res->rejected_by_core) {
         cell->has_output = true;
@@ -338,18 +486,31 @@ bool cp_note_eval_cell(cp_note_t *n, cp_world_t *w, int target_idx, bool advance
             snprintf(cell->output, sizeof(cell->output), "%s", res->error);
         }
     }
+}
 
-    if (res->rejected_by_core || !cp_note_move_cursor(n, w, target_idx - n->cursor)) {
+bool cp_note_eval_cell(cp_note_t *n, cp_world_t *w, int target_idx, bool run_down,
+                       const cp_qjs_opts_t *opts, cp_qjs_result_t *out_res) {
+    if (!n || !w || target_idx < 0 || target_idx >= n->count)
         return false;
+    cp_qjs_result_t local;
+    cp_qjs_result_t *res = out_res ? out_res : &local;
+    bool ran = false;
+    for (int i = target_idx; i < (run_down ? n->count : target_idx + 1); i++) {
+        if (!cp_note_is_code_cell(&n->cells[i]))
+            continue;
+        bool ok =
+            cp_qjs_session_eval(&n->session, w, cp_note_code_body(&n->cells[i]), i, opts, res);
+        if (res->rejected_by_core)
+            return false;
+        n->name_offset = 0;
+        cp_qjs_session_names(n->session, 0, n->names, sizeof(n->names));
+        store_output(n, i, res);
+        w->note_has_output = true;
+        if (!cp_note_move_cursor(n, w, i - n->cursor) || !ok)
+            return false;
+        ran = true;
     }
-    if (advance_after) {
-        if (target_idx + 1 < n->count) {
-            cp_note_move_cursor(n, w, 1);
-        } else if (n->count < CP_NOTE_MAX_CELLS) {
-            cp_note_add_cell(n, w, "");
-        }
-    }
-    return ok;
+    return ran;
 }
 
 size_t cp_note_export_text(const cp_note_t *n, char *buf, size_t buf_size) {
@@ -537,6 +698,7 @@ static bool apply_loaded_note(cp_note_t *n, cp_world_t *w, cp_note_t *tmp) {
         tmp->cursor = tmp->count - 1;
     }
     tmp->caret = (uint16_t)strlen(tmp->cells[tmp->cursor].source);
+    cp_note_reset_session(n);
     *n = *tmp;
     if (w) {
         w->note_cells = tmp->count;

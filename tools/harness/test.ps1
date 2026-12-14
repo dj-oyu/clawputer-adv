@@ -52,7 +52,13 @@ $cacheInputs = (@($zig, $zigVersion, [System.Runtime.InteropServices.RuntimeInfo
 foreach ($f in @("dtoa", "libregexp", "libunicode", "quickjs")) {
     $obj = "$outDir\qjs\$f.o"
     $stamp = "$obj.inputs"
-    $sourceHash = (Get-FileHash -LiteralPath "$qjsDir\$f.c").Hash
+    $source = "$qjsDir\$f.c"
+    if ($f -eq "quickjs") {
+        $source = "$outDir\qjs\quickjs_host.c"
+        python "$root\components\quickjs-ng\arena_experiment.py" $source --host
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    $sourceHash = (Get-FileHash -LiteralPath $source).Hash
     $inputs = "$cacheInputs`n$sourceHash"
     if ((Test-Path -LiteralPath $obj) -and (Test-Path -LiteralPath $stamp) -and
         [IO.File]::ReadAllText($stamp) -ceq $inputs) {
@@ -60,7 +66,7 @@ foreach ($f in @("dtoa", "libregexp", "libunicode", "quickjs")) {
     }
     $stagedObj = "$obj.$PID.tmp"
     try {
-        & $zig cc @qjsCcFlags -c "$qjsDir\$f.c" -o $stagedObj
+        & $zig cc @qjsCcFlags -c $source -o $stagedObj
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         [IO.File]::Move($stagedObj, $obj, $true)
         [IO.File]::WriteAllText($stamp, $inputs)
@@ -132,7 +138,7 @@ if ($PoolIdfPath) {
     }
 }
 
-# 3d. cp_note cell notebook + replay tests
+# 3d. cp_note notebook session tests
 $noteExe = "$outDir\cp_note_test.exe"
 & $zig cc -std=c11 -O1 -g -Wall -Wextra -Werror -Wpedantic `
     -fsanitize=undefined -fno-sanitize-trap=undefined `

@@ -91,6 +91,10 @@ assert.equal(typeKey('ArrowDown', {ctrlKey: true}), true);
 assert.equal(sent.at(-1), 'KEY JUMPDN');
 assert.equal(typeKey('s', {ctrlKey: true}), true);
 assert.equal(sent.at(-1), 'KEY SAVE');
+for (const [ch, cmd] of [['i','NAMES'],['n','NEW'],['r','JSRESET']]) {
+  assert.equal(typeKey(ch, {ctrlKey:true}), true);
+  assert.equal(sent.at(-1), 'KEY ' + cmd);
+}
 g.runNoteCell(false);
 assert.equal(sent.at(-1), 'KEY RUN');
 console.log('Mock canvas routing, Agent note shortcut and note execution shortcuts passed');

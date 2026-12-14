@@ -994,8 +994,50 @@ static int note_glyph_width(const char *first, const char *end) {
     return mu_text_width(s_font_sm, glyph);
 }
 
+static void draw_note_span(const mu_dc_t *dc, int x, int y, int right, const char *text,
+                           const char *first, const char *end, bool code, mu_color_t base) {
+    if (y > dc->clip.y2 || y + 16 <= dc->clip.y1)
+        return;
+    uint8_t ink[CP_NOTE_MAX_SOURCE];
+    cp_note_highlight(text, code, ink);
+    const mu_color_t colors[] = {base,
+                                 MU_RGB(0x5CE1E6),
+                                 MU_RGB(0x94C4FF),
+                                 MU_RGB(0x80E6AC),
+                                 MU_RGB(0xF6A7EE),
+                                 MU_RGB(0xB2BEE0)};
+    mu_dc_t clipped = *dc;
+    if (clipped.clip.x2 > right)
+        clipped.clip.x2 = right;
+    if (clipped.clip.x1 > clipped.clip.x2)
+        return;
+    while (first < end && x < right) {
+        uint8_t kind = ink[first - text];
+        const char *next = first + 1;
+        while (next < end && ink[next - text] == kind)
+            next++;
+        if (s_has_ttf)
+            mu_draw_text_n(&clipped, x, y, s_font_sm, colors[kind], first, next);
+        else
+            draw_str(&clipped, x, y + 1, colors[kind], first, (int)(next - first));
+        if (next == end)
+            break;
+        while (first < next) {
+            const char *glyph = first++;
+            while (first < next && ((unsigned char)*first & 0xc0) == 0x80)
+                first++;
+            x += note_glyph_width(glyph, first);
+        }
+    }
+}
+
+static void draw_note_line(const mu_dc_t *dc, int x, int y, int right, const char *text, bool code,
+                           mu_color_t base) {
+    draw_note_span(dc, x, y, right, text, text, text + strcspn(text, "\n"), code, base);
+}
+
 static void draw_note_source_row(const mu_dc_t *dc, int x, int y, const char *line,
-                                 const char *caret, mu_color_t ink) {
+                                 const char *caret, mu_color_t ink, const char *text, bool code) {
     enum { RIGHT = 187 };
     if (y > dc->clip.y2 || y + 16 <= dc->clip.y1) {
         return;
@@ -1019,19 +1061,7 @@ static void draw_note_source_row(const mu_dc_t *dc, int x, int y, const char *li
             first = prior;
         }
     }
-    if (s_has_ttf) {
-        mu_dc_t clipped = *dc;
-        if (clipped.clip.x2 > RIGHT) {
-            clipped.clip.x2 = RIGHT;
-        }
-        if (clipped.clip.x1 <= clipped.clip.x2) {
-            mu_draw_text_n(&clipped, x, y, s_font_sm, ink, first, end);
-        }
-    } else {
-        int available = (RIGHT - x) / 6;
-        int chars = (int)(end - first);
-        draw_str(dc, x, y + 1, ink, first, chars < available ? chars : available);
-    }
+    draw_note_span(dc, x, y, RIGHT, text, first, end, code, ink);
     if (first != line) {
         mu_vline(dc, 17, y + 3, y + 8, MU_RGB(0x9FB2D6));
     }
@@ -1050,7 +1080,10 @@ static void draw_note_result(const mu_dc_t *dc, const cp_note_cell_t *cell, int 
     }
     draw_text_utf8(dc, x, y, false, ink, cell->output_is_error ? "ERR" : "=>", 3);
     x += cell->output_is_error ? 26 : 16;
-    draw_fitted_line(dc, x, y, right - x, false, ink, cell->output);
+    if (cell->output_stale || cell->output_is_error)
+        draw_fitted_line(dc, x, y, right - x, false, ink, cell->output);
+    else
+        draw_note_line(dc, x, y, right, cell->output, false, ink);
 }
 
 static void book_page_label(char *out, size_t size) {
@@ -1423,7 +1456,12 @@ static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
     } else if (s_world.screen == CP_SCREEN_NOTE) {
         /* Quiet translucent notebook sheet + cells with = code gutter & immutable => output */
         bool show_ime = s_ime.on && (s_ime.preedit[0] != '\0' || s_ime.cand_count > 0);
-        int sheet_h = show_ime ? 84 : 102;
+        bool show_names = !show_ime && s_note.names[0];
+        int sheet_h = show_ime ? 84 : show_names ? 87 : 102;
+        if (show_names) {
+            draw_key_hint(dc, 9, 109, MU_RGB(0x5CE1E6), "^I");
+            draw_fitted_line(dc, 26, 106, 169, false, MU_RGB(0xA8F2CD), s_note.names);
+        }
         mu_area_t sheet = mu_rect(6, 18, 192, sheet_h);
         mu_fill_opa(dc, &sheet, MU_RGB(0x0D1324), 210);
         mu_rrect_border(dc, &sheet, 4, 1, MU_RGB(0x2D406B));
@@ -1470,14 +1508,15 @@ static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
                         mu_vline(dc, 12, row_y + 2, row_y + 8, MU_RGB(0x7784A3));
                     }
                     draw_note_source_row(dc, 20, row_y, lines[row], caret,
-                                         is_code ? MU_RGB(0xE8F1FF) : MU_RGB(0xFFD166));
+                                         is_code ? MU_RGB(0xE8F1FF) : MU_RGB(0xFFD166), first,
+                                         is_code);
                 }
             } else if (is_code) {
                 /* Distinct '=' gutter accent */
                 draw_text_utf8(dc, 11, y, false, MU_RGB(0x5CE1E6), "=", 1);
-                draw_fitted_line(dc, 20, y, 170, false, MU_RGB(0xE8F1FF), cp_note_code_body(c));
+                draw_note_line(dc, 20, y, 190, cp_note_code_body(c), true, MU_RGB(0xE8F1FF));
             } else {
-                draw_fitted_line(dc, 11, y, 179, false, MU_RGB(0xFFD166), c->source);
+                draw_note_line(dc, 11, y, 190, c->source, false, MU_RGB(0xFFD166));
             }
             y += row_h * source_rows;
             if (c->has_output && y <= max_y) {
@@ -1489,8 +1528,8 @@ static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
         if (!show_ime && s_note.cursor < s_note.count) {
             bool code = cp_note_is_code_cell(&s_note.cells[s_note.cursor]);
             draw_key_hint(dc, 6, 123, MU_RGB(0x9FB2D6),
-                          code ? "CTRL+ENTER:RUN  FN+ENTER:NEXT  DEL"
-                               : "UP/DN:CELL CTRL+S:SAVE ESC:BACK");
+                          code ? "^ENTER:ONE FN+ENTER:DOWN ^N:NEW"
+                               : "FN+ENTER:DOWN ^N:NEW ^S:SAVE");
         }
         if (show_ime) {
             mu_area_t bar_ime = mu_rect(6, 104, 192, 28);
@@ -1614,6 +1653,7 @@ static void draw_ext_notes(const mu_dc_t *dc) {
     const int first = s_note.cursor > 4 ? s_note.cursor - 4 : 0;
     draw_ext_line(dc, 16, 10, true, MU_RGB(0x5CE1E6), "NOTES");
     mu_hline(dc, 16, 303, 27, MU_RGB(0x375171));
+    draw_fitted_line(dc, 80, 10, 224, false, MU_RGB(0xA8F2CD), s_note.names);
     for (int i = first, y = 36; i < s_note.count && y < 216; i++, y += 21) {
         const cp_note_cell_t *cell = &s_note.cells[i];
         bool code = cp_note_is_code_cell(cell);
@@ -1627,7 +1667,7 @@ static void draw_ext_notes(const mu_dc_t *dc) {
         }
         const char *source = code ? cp_note_code_body(cell) : cell->source;
         bool more_lines = strchr(source, '\n') != NULL;
-        draw_fitted_line(dc, 29, y, more_lines ? 249 : 275, false, MU_RGB(0xE5EBF7), source);
+        draw_note_line(dc, 29, y, more_lines ? 278 : 304, source, code, MU_RGB(0xE5EBF7));
         if (more_lines) {
             draw_ext_line(dc, 283, y, false, MU_RGB(0x9FB2D6), "...");
         }
@@ -2123,7 +2163,8 @@ esp_err_t cp_ui_init(esp_lcd_panel_handle_t panel, esp_lcd_panel_io_handle_t io,
 }
 
 static bool external_note_changed(const cp_note_t *note) {
-    if (s_note.count != note->count || s_note.cursor != note->cursor) {
+    if (s_note.count != note->count || s_note.cursor != note->cursor ||
+        s_note.name_offset != note->name_offset || strcmp(s_note.names, note->names)) {
         return true;
     }
     for (int i = 0; i < note->count; i++) {

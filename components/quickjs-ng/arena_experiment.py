@@ -129,4 +129,7 @@ if __name__ == "__main__":
         raise ValueError("Output must be separate from upstream")
     source = upstream.read_text(encoding="utf-8")
     transform = firmware if sys.argv[2:] == ["--firmware"] else overlay
-    output.write_text(transform(source), encoding="utf-8")
+    if sys.argv[2:] != ["--host"]:
+        source = transform(source)
+    helpers = upstream.parent.parent / "note_session.inc"
+    output.write_text(source + "\n" + helpers.read_text(encoding="utf-8"), encoding="utf-8")

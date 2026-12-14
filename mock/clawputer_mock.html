@@ -441,7 +441,7 @@
         <button class="keycap" onclick="dispatchKey('Tab')"><kbd>Tab</kbd> Signage (3D)</button>
         <button class="keycap" onclick="pokeAvatar()"><kbd>Space</kbd> Poke Avatar</button>
         <button class="keycap" onclick="runNoteCell(false)"><kbd>F5</kbd> Run</button>
-        <button class="keycap" onclick="runNoteCell(true)" title="Browser shortcut: Shift+Enter"><kbd class="key-fn">fn</kbd>+<kbd class="key-ok">↩</kbd> Run+Next</button>
+        <button class="keycap" onclick="runNoteCell(true)" title="Browser shortcut: Shift+Enter"><kbd class="key-fn">fn</kbd>+<kbd class="key-ok">↩</kbd> Run from here</button>
         <button class="keycap" onclick="shareNoteToAI()"><kbd>Ctrl+A</kbd> Share→AI</button>
       </div>
     </div>
@@ -1112,87 +1112,152 @@
     }).join('\n');
   }
 
-  // Run current code cell (advance=false for F5, advance=true for Shift+Enter)
-  function runNoteCell(advance = false) {
-    if (emu.screen === 'note' && sendFirmwareKey(advance ? 'Shift+Enter' : 'F5')) return;
-    if (os.screen !== 'note') return;
+  // Standalone preview uses a fresh browser realm for each open notebook.
+  // Classic scripts share lexical bindings without replaying previous cells.
+  let noteFrame;
+  let noteNames = [];
+  const noteCandidates = new Set();
+  function resetNoteScope() {
+    noteFrame?.remove();
+    noteFrame = null;
+    noteNames = [];
+    noteCandidates.clear();
+  }
+
+  function appendNoteCell() {
     const n = getActiveNote();
-    os.noteCell = Math.max(0, Math.min(n.cells.length - 1, os.noteCell));
-    const cell = n.cells[os.noteCell];
+    n.cells.push({kind: 'text', lines: ['']});
+    os.noteCell = n.cells.length - 1;
+    os.noteRow = os.noteCol = 0;
+  }
 
-    if (cell.kind === 'code') {
-      const codeLines = cell.lines.filter(l => l.trim().length > 0);
-      if (codeLines.length > 0) {
-        const api = {
-          i2c: { scan: () => ['0x3C(OLED)', '0x76(BME280)'] },
-          gpio: {
-            read: (pin) => {
-              if (pin === 37 || pin === 40) throw new Error(`EACCES: GPIO${pin} reserved`);
-              if (pin === 1) return Number((24.0 + Math.random() * 1.2).toFixed(1));
-              return 0;
-            },
-            write: (pin, val) => {
-              if (pin === 37 || pin === 40) throw new Error(`EACCES: GPIO${pin} reserved by LCD/SD`);
-              if (settings.zclawPolicy !== 'EXT_ONLY') throw new Error(`EACCES: policy=${settings.zclawPolicy}`);
-              return `G${pin}=${val}`;
-            }
+  function noteSound(notes, delay = 0) {
+    if (!audio.volume || !(window.AudioContext || window.webkitAudioContext)) return;
+    ensureAudioCtx();
+    notes.forEach((hz, i) => {
+      const start = audio.ctx.currentTime + delay + i * .05;
+      const osc = audio.ctx.createOscillator();
+      const gain = audio.ctx.createGain();
+      osc.frequency.value = hz;
+      gain.gain.setValueAtTime(.08 * audio.volume, start);
+      gain.gain.exponentialRampToValueAtTime(.001, start + .045);
+      osc.connect(gain).connect(audio.ctx.destination);
+      osc.start(start);
+      osc.stop(start + .05);
+    });
+  }
+
+  function previewCell(lines) {
+    if (!noteFrame) {
+      noteFrame = document.createElement('iframe');
+      noteFrame.hidden = true;
+      document.body.appendChild(noteFrame);
+      const api = {
+        i2c: { scan: () => ['0x3C(OLED)', '0x76(BME280)'] },
+        gpio: {
+          read: (pin) => {
+            if (pin === 37 || pin === 40) throw new Error(`EACCES: GPIO${pin} reserved`);
+            if (pin === 1) return Number((24.0 + Math.random() * 1.2).toFixed(1));
+            return 0;
           },
-          avatar: {
-            say: (msg) => { avatarSay(String(msg), 3.5); return 'ok'; },
-            mood: (m) => { setMood(String(m)); return m; }
-          },
-          audio: {
-            play: () => { if (!audio.playing) toggleAudio(); return 'playing'; },
-            track: () => audio.currentFile
+          write: (pin, val) => {
+            if (pin === 37 || pin === 40) throw new Error(`EACCES: GPIO${pin} reserved by LCD/SD`);
+            if (settings.zclawPolicy !== 'EXT_ONLY') throw new Error(`EACCES: policy=${settings.zclawPolicy}`);
+            return `G${pin}=${val}`;
           }
-        };
+        },
+        avatar: {
+          say: (msg) => { avatarSay(String(msg), 3.5); return 'ok'; },
+          mood: (m) => { setMood(String(m)); return m; }
+        },
+        audio: {
+          play: () => { if (!audio.playing) toggleAudio(); return 'playing'; },
+          track: () => audio.currentFile
+        }
+      };
 
+      api.gpio.get = api.gpio.read;
+      api.gpio.set = api.gpio.write;
+      Object.assign(noteFrame.contentWindow, api);
+    }
+    const realm = noteFrame.contentWindow;
+    const script = realm.document.createElement('script');
+    const source = lines.join('\n');
+    let error;
+    const onError = e => { error = e.error || Error(e.message); e.preventDefault(); };
+    realm.addEventListener('error', onError);
+    realm.__noteResult = undefined;
+    script.text = source;
+    // Capture a final expression, leaving declarations in global scope.
+    const last = lines.at(-1).trim().replace(/;$/, '');
+    if (last && !/^(?:async\s+)?(?:function|class)\b/.test(last)) {
+      const body = lines.slice(0, -1).join('\n') + '\n;globalThis.__noteResult = (\n' + last + '\n)';
+      try { new Function(body); script.text = body; } catch { /* statement */ }
+    }
+    try {
+      realm.document.head.appendChild(script);
+    } finally {
+      realm.removeEventListener('error', onError);
+      script.remove();
+    }
+    for (const m of source.matchAll(/\b(?:var|let|const|class|function)\s+([\p{ID_Start}$_][\p{ID_Continue}$]*)/gu))
+      noteCandidates.add(m[1]);
+    noteNames = [];
+    for (const name of noteCandidates) {
+      try {
+        const value = realm.eval(name);
+        noteNames.push(name + (typeof value === 'function' ? '()' : ''));
+      } catch { /* local or uninitialized */ }
+    }
+    if (error) throw error;
+    return realm.__noteResult;
+  }
+
+  function runNoteCell(down = false) {
+    if (emu.screen === 'note' && sendFirmwareKey(down ? 'Shift+Enter' : 'F5')) return;
+    if (os.screen !== 'note') return;
+    const {cells} = getActiveNote();
+    const start = os.noteCell;
+    const end = down ? cells.length : start + 1;
+    if (emu.connected && cells.slice(start, end).some(c => c.kind === 'code')) {
+      for (let i = start; i < end; i++) {
+        const cell = cells[i];
+        const src = (cell.kind === 'code' ? '= ' : '') + cell.lines.join('\n');
+        const bytes = new TextEncoder().encode(src);
+        emuSend('NOTE_SET_B64 ' + i + ' ' + btoa(String.fromCharCode(...bytes)));
+      }
+      emuSend('NOTE_EVAL ' + start + (down ? ' 1' : ' 0'));
+    }
+    let ran = false;
+    for (let i = start; i < end; i++) {
+      const cell = cells[i];
+      if (cell.kind !== 'code') continue;
+      if (!ran) {
+        noteSound([660]);
         os.qjsRunning = true;
         updateDramUI();
-        if (emu.connected) {
-          for (let i = 0; i <= os.noteCell; i++) {
-            const c = n.cells[i];
-            const src = c.kind === 'code'
-              ? '= ' + c.lines.map(l => l.replace(/^\s*=\s?/, '')).join('; ')
-              : c.lines.join(' ');
-            emuSend(`NOTE_SET ${i} ${src}`);
-          }
-          emuSend(`NOTE_EVAL ${os.noteCell} ${advance ? 1 : 0}`);
-        }
-        const t0 = performance.now();
-        // Support multi-line JS where the last line is the returned expression
-        const body = codeLines.length === 1
-          ? `return (\n${codeLines[0]}\n);`
-          : `${codeLines.slice(0, -1).join(';\n')};\nreturn (\n${codeLines[codeLines.length - 1]}\n);`;
-        try {
-          const fn = new Function('i2c', 'gpio', 'avatar', 'audio', `"use strict";\n${body}`);
-          const res = fn(api.i2c, api.gpio, api.avatar, api.audio);
-          const str = typeof res === 'string' ? res : JSON.stringify(res);
-          cell.output = str === undefined ? 'ok' : str;
-          cell.isErr = false;
-          const ms = Math.max(1, Math.round(performance.now() - t0));
-          addLog('QJS', `cell #${os.noteCell + 1} ok (${ms}ms): => ${cell.output}`, 'log-ok');
-        } catch (err) {
-          cell.output = `ERR: ${err.message}`;
-          cell.isErr = true;
-          addLog('QJS', `cell #${os.noteCell + 1} error: ${err.message}`, 'log-err');
-          setMood('alert');
-        }
-        setTimeout(() => { os.qjsRunning = false; updateDramUI(); }, 280);
+        ran = true;
       }
+      if (os.noteCell !== i) {
+        os.noteCell = i;
+        os.noteRow = 0;
+        os.noteCol = cell.lines[0].length;
+      }
+      try {
+        const value = previewCell(cell.lines);
+        cell.output = typeof value === 'string' ? value : JSON.stringify(value) ?? 'undefined';
+        cell.isErr = false;
+      } catch (err) {
+        cell.output = 'ERR: ' + err.message;
+        cell.isErr = true;
+        setMood('alert');
+      }
+      addLog('QJS', 'cell #' + (i + 1) + ' => ' + cell.output, cell.isErr ? 'log-err' : 'log-ok');
+      if (cell.isErr) break;
     }
-
-    if (advance) {
-      if (os.noteCell + 1 < n.cells.length) {
-        os.noteCell++;
-        os.noteRow = 0;
-        os.noteCol = n.cells[os.noteCell].lines[0].length;
-      } else {
-        n.cells.push({ kind: 'text', lines: [''] });
-        os.noteCell = n.cells.length - 1;
-        os.noteRow = 0;
-        os.noteCol = 0;
-      }
+    if (ran) {
+      noteSound(cells[os.noteCell].isErr ? [330,220] : [880,1320], .06);
+      setTimeout(() => { os.qjsRunning = false; updateDramUI(); }, 280);
     }
   }
   window.runNoteCell = runNoteCell;
@@ -1216,7 +1281,7 @@
       { kind: 'type', str: '普通のテキストメモは装飾なしでそのまま書ける。' },
       { kind: 'shiftEnter' },
       // 3. Code cell + horizontal cursor edit + F5 re-run
-      { kind: 'type', str: '= const t = gpio.read(1)' },
+      { kind: 'type', str: '= var t = gpio.read(1)' },
       { kind: 'enter' },
       { kind: 'type', str: 't + " C"' },
       { kind: 'f5' },
@@ -1267,7 +1332,7 @@
         si++;
         demoTimer = setTimeout(nextStep, 760);
       } else if (st.kind === 'shiftEnter') {
-        runNoteCell(true);
+        appendNoteCell();
         si++;
         demoTimer = setTimeout(nextStep, 300);
       }
@@ -1793,13 +1858,14 @@
     ['F5', 'RUN'], ['Ctrl+Enter', 'RUN'], ['Shift+Enter', 'RUNNEXT'],
     ['Home', 'HOME'], ['End', 'END'], ['PageUp', 'JUMPUP'], ['PageDown', 'JUMPDN'],
     ['Ctrl+ArrowUp', 'JUMPUP'], ['Ctrl+ArrowDown', 'JUMPDN'],
-    ['Ctrl+s', 'SAVE'],
+    ['Ctrl+s', 'SAVE'], ['Ctrl+i', 'NAMES'], ['Ctrl+r', 'JSRESET'], ['Ctrl+n', 'NEW'],
     ['Alt+j', 'IME'],
   ]);
 
   function sendFirmwareKey(key) {
     const command = firmwareKeys.get(key);
     if (!command || !emu.fbMode || !emu.connected) return false;
+    if (command === 'RUN' || command === 'RUNNEXT') noteSound([660]);
     emuSend('KEY ' + command);
     return true;
   }
@@ -1871,6 +1937,7 @@
         if (typeof msg.wifi_text === 'boolean') emu.wifiText = msg.wifi_text;
         if (typeof msg.endpoint_text === 'boolean') emu.endpointText = msg.endpoint_text;
         if (msg.tag === 'NOTE_EVAL') {
+          if (emu.fbMode && msg.applied) noteSound(msg.ok ? [880,1320] : [330,220], .05);
           const n = getActiveNote();
           if (n && msg.cell >= 0 && msg.cell < n.cells.length) {
             n.cells[msg.cell].output = msg.is_error ? `ERR: ${msg.output}` : msg.output;
@@ -2081,6 +2148,7 @@
   };
 
   function enterScreen(name) {
+    if (name === 'note' || os.screen === 'note') resetNoteScope();
     os.screen = name;
     c3.classList.toggle('visible', name === 'stage3d');
     if (name === 'stage3d') {
@@ -2431,7 +2499,7 @@
       }
       const run = e.key === 'F5' ? 'F5' : e.key === 'Enter' && e.ctrlKey ? 'Ctrl+Enter'
         : e.key === 'Enter' && e.shiftKey ? 'Shift+Enter'
-        : e.ctrlKey && e.key.toLowerCase() === 's' ? 'Ctrl+s'
+        : e.ctrlKey && ['s','i','r','n'].includes(e.key.toLowerCase()) ? 'Ctrl+' + e.key.toLowerCase()
         : e.ctrlKey && ['ArrowUp', 'ArrowDown'].includes(e.key) ? 'Ctrl+' + e.key : null;
       if (run && sendFirmwareKey(run)) {
         e.preventDefault();
@@ -2476,6 +2544,16 @@
         e.preventDefault();
         getActiveNote().updated = 'just now';
         avatarSay('メモを保存したよ！', 2.6, 'ok');
+        return;
+      }
+      if (e.ctrlKey && ['n','i','r'].includes(e.key.toLowerCase())) {
+        e.preventDefault();
+        if (e.key.toLowerCase() === 'n') appendNoteCell();
+        if (e.key.toLowerCase() === 'i' && noteNames.length) noteNames.push(noteNames.shift());
+        if (e.key.toLowerCase() === 'r') {
+          resetNoteScope();
+          emuSend('KEY JSRESET');
+        }
         return;
       }
       if (e.key === 'F5' || (e.ctrlKey && e.key === 'Enter')) {
@@ -3347,6 +3425,47 @@
     });
   }
 
+  const noteApi = new Set([
+    'print','sleep','setTimeout','setInterval','clearTimeout','clearInterval',
+    'console.log','console.info','console.warn','console.error',
+    'esp.info','esp.heap','esp.uptimeUs','esp.pins','esp.battery','esp.notify',
+    'gpio.config','gpio.get','gpio.set','gpio.isReserved','gpio.waitEdge',
+    'ledc.timer','ledc.channel','ledc.setDuty','ledc.getDuty','ledc.stop','ledc.fade',
+    'adc.readMv','i2c.bus','gpio.read','gpio.write','i2c.scan','avatar.say','avatar.mood',
+    'audio.play','audio.track'
+  ]);
+
+  function drawNoteSyntax(c, text, x, y, width, code) {
+    let json = false;
+    try { JSON.parse(text); json = true; } catch { /* ordinary text or JS */ }
+    if (!code && !json) return c.fillText(text, x, y, width);
+    const tokens = json
+      ? /"(?:\\.|[^"\\])*"|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g
+      : /\/\/.*|\/\*.*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[\w$]+(?:\.[\w$]+)*/g;
+    c.save();
+    c.translate(x, y);
+    c.scale(Math.min(1, width / (c.measureText(text).width || 1)), 1);
+    const base = c.fillStyle;
+    let pos = 0;
+    let at = 0;
+    for (const match of text.matchAll(tokens)) {
+      const before = text.slice(pos, match.index);
+      c.fillStyle = base;
+      c.fillText(before, at, 0);
+      at += c.measureText(before).width;
+      const token = match[0];
+      pos = match.index + token.length;
+      if (json) c.fillStyle = token[0] !== '"' ? '#f6a7ee'
+        : /^\s*:/.test(text.slice(pos)) ? '#94c4ff' : '#80e6ac';
+      else if (noteApi.has(token)) c.fillStyle = '#5ce1e6';
+      c.fillText(token, at, 0);
+      at += c.measureText(token).width;
+    }
+    c.fillStyle = base;
+    c.fillText(text.slice(pos), at, 0);
+    c.restore();
+  }
+
   function drawTextLineStyled(c, line, x, y, maxW, baseSize) {
     const tr = line.trimStart();
     if (tr.startsWith('# ')) {
@@ -3374,7 +3493,7 @@
     }
     c.font = `${baseSize}px "Yu Gothic UI", sans-serif`;
     c.fillStyle = '#f2f6ff';
-    c.fillText(line, x, y, maxW);
+    drawNoteSyntax(c, line, x, y, maxW, false);
   }
 
   function buildNoteVisualRows(n) {
@@ -3392,11 +3511,16 @@
   }
 
   function drawNoteHints() {
+    if (noteNames.length) {
+      ctx.font = '8px Consolas, monospace';
+      ctx.fillStyle = '#a8f2cd';
+      ctx.fillText('^I ' + noteNames.join('  ').slice(0, 37), 6, 120, 190);
+    }
     ctx.font = '7px Consolas, monospace';
     let x = 6;
     const y = H - 4;
     for (const [label, bg] of [
-      ['F5:Run  '], ['fn', '#bd3619'], ['+'], ['↩', '#141414'], [':Next  ^A:→AI'],
+      ['F5:Run  '], ['fn', '#bd3619'], ['+'], ['↩', '#141414'], [':Down  ^N:New  ^R:Reset'],
     ]) {
       const width = Math.ceil(ctx.measureText(label).width);
       if (bg) {
@@ -3448,7 +3572,7 @@
           ctx.fillText(gutter, 12, y);
           textX = 12 + ctx.measureText(gutter).width;
           ctx.fillStyle = '#e6f7ff';
-          ctx.fillText(line, textX, y, W - textX - 10);
+          drawNoteSyntax(ctx, line, textX, y, W - textX - 10, true);
         } else {
           drawTextLineStyled(ctx, line, textX, y, W - textX - 10, 10);
         }
@@ -3529,7 +3653,7 @@
           tx = 8 + ctx.measureText(row.gutter).width;
         }
         ctx.fillStyle = row.kind === 'code' ? '#e6f7ff' : (row.isErr ? '#ffd6de' : '#ede0ff');
-        ctx.fillText(row.text, tx, y, W - tx - 8);
+        drawNoteSyntax(ctx, row.text, tx, y, W - tx - 8, row.kind === 'code');
       }
 
       if (isCur && Math.floor(performance.now() / 450) % 2 === 0) {
@@ -4328,7 +4452,7 @@
             tx = 13 + mctx.measureText(row.gutter).width;
           }
           mctx.fillStyle = row.kind === 'code' ? '#e6f7ff' : (row.isErr ? '#ffd6de' : '#ede0ff');
-          mctx.fillText(row.text, tx, y, MW - tx - 10);
+          drawNoteSyntax(mctx, row.text, tx, y, MW - tx - 10, row.kind === 'code');
         }
         if (row.kind !== 'out' && row.cellIdx === os.noteCell && row.rowIdx === os.noteRow && Math.floor(performance.now() / 450) % 2 === 0) {
           const before = row.text.slice(0, Math.min(os.noteCol, row.text.length));

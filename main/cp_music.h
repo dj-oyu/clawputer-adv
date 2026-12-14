@@ -2,6 +2,8 @@
 
 #include "cp_ui.h"
 
+typedef enum { CP_CUE_START = 1, CP_CUE_SUCCESS, CP_CUE_ERROR } cp_note_cue_t;
+void cp_music_note_cue(cp_note_cue_t cue);
 bool cp_music_selected(void);
 const cp_ui_music_t *cp_music_state(void);
 uint32_t cp_music_position_ms(void);
