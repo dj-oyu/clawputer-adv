@@ -39,6 +39,15 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $coreExe
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+# Keep incoming PC script/result storage isolated from the regular notebook.
+$remoteNoteExe = "$outDir/cp_remote_note_test.exe"
+& $zig cc -std=c11 -O1 -g -Wall -Wextra -Werror -Wpedantic -fsanitize=undefined -fno-sanitize-trap=undefined `
+    -I"$root/components/cp_note/include" `
+    "$root/components/cp_note/cp_remote_note.c" "$root/test/host/cp_remote_note_test.c" -o $remoteNoteExe
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& $remoteNoteExe
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 # 3b. Cache the upstream objects against the source, headers and compiler.
 $qjsDir = "$root\components\quickjs-ng\upstream"
 $qjsCcFlags = @("-std=c11", "-O1", "-D_GNU_SOURCE", "-DQUICKJS_NG_BUILD", "-DWIN32_LEAN_AND_MEAN", "-I$qjsDir")

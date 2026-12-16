@@ -1,6 +1,7 @@
 #include "cp_ui.h"
 
 #include "cp_assets.h"
+#include "cp_remote_note.h"
 #include "cp_ui_avatar.h"
 #include "cp_ui_scene.h"
 #include "esp_heap_caps.h"
@@ -17,6 +18,8 @@
 static const char *TAG = "cp_ui";
 static cp_world_t s_world;
 static cp_note_t s_note;
+static cp_remote_note_t s_remote_note;
+enum { REMOTE_COLUMNS = 32 };
 static cp_ui_ime_state_t s_ime;
 static cp_ui_hardware_t s_hardware;
 static cp_ui_wifi_t s_wifi;
@@ -1086,6 +1089,50 @@ static void draw_note_result(const mu_dc_t *dc, const cp_note_cell_t *cell, int 
         draw_note_line(dc, x, y, right, cell->output, false, ink);
 }
 
+static void draw_remote_rows(const mu_dc_t *dc, const char *text, unsigned skip, int x,
+                             int y, int right, unsigned rows, bool code, mu_color_t ink) {
+    char line[CP_REMOTE_ROW_CAP];
+    for (unsigned i = 0; text && *text && i < skip + rows; i++) {
+        text = cp_remote_note_row(text, REMOTE_COLUMNS, line);
+        if (i >= skip) {
+            draw_note_line(dc, x, y + (int)(i - skip) * 13, right, line, code, ink);
+        }
+    }
+}
+
+static void draw_remote_note(const mu_dc_t *dc, int width, int height) {
+    mu_area_t bg = mu_rect(0, 0, width, height);
+    mu_fill(dc, &bg, MU_RGB(0x121D36));
+    mu_hline(dc, 0, width - 1, 16, MU_RGB(0x2B3A5E));
+    const char *title = s_remote_note.watching ? "NOTES // PC WATCH" : "NOTES // PC SCRIPT";
+    draw_note_line(dc, 6, 2, width - 51, title, false, MU_RGB(0x5CE1E6));
+    bool running = s_remote_note.status == CP_REMOTE_RUNNING;
+    bool error = s_remote_note.status == CP_REMOTE_ERROR;
+    mu_color_t status_ink = error ? MU_RGB(0xFF5C77) : MU_RGB(0x5EF29D);
+    draw_note_line(dc, width - 48, 2, width - 4, running ? "RUN" : error ? "ERR" : "OK",
+                   false, status_ink);
+    if (!s_remote_note.output_view) {
+        draw_note_line(dc, 6, 24, 18, "=", false, MU_RGB(0x5CE1E6));
+        draw_remote_rows(dc, s_remote_note.source, s_remote_note.row, 19, 23, width - 5, 4,
+                         true, MU_RGB(0xE8F1FF));
+        mu_hline(dc, 5, width - 5, 77, MU_RGB(0x2B3A5E));
+        draw_note_line(dc, 6, 79, width - 5,
+                       s_remote_note.dropped ? "OUTPUT (LATEST ONLY)" : "OUTPUT",
+                       false, MU_RGB(0x9FB2D6));
+        unsigned total = cp_remote_note_rows(s_remote_note.output, REMOTE_COLUMNS);
+        draw_remote_rows(dc, s_remote_note.output, total > 2 ? total - 2 : 0, 10, 92,
+                         width - 5, 2, false, status_ink);
+    } else {
+        draw_note_line(dc, 6, 20, width - 5,
+                       s_remote_note.dropped ? "OUTPUT (LATEST ONLY)" : "OUTPUT",
+                       false, MU_RGB(0x9FB2D6));
+        draw_remote_rows(dc, s_remote_note.output, s_remote_note.row, 8, 34, width - 5, 6,
+                         false, status_ink);
+    }
+    draw_note_line(dc, 6, 122, width - 5, "UP/DOWN   ENTER:SWITCH   ESC:BACK", false,
+                   MU_RGB(0x9FB2D6));
+}
+
 static void book_page_label(char *out, size_t size) {
     if (s_books.total) {
         snprintf(out, size, "%u / %u", s_books.page, s_books.total);
@@ -1375,6 +1422,10 @@ static void draw_cardputer_avatar(const mu_dc_t *dc, bool bubble_only) {
 static void draw_screen_cb(mu_obj_t *o, const mu_dc_t *dc, const mu_area_t *a) {
     (void)o;
     (void)a;
+    if (s_remote_note.visible) {
+        draw_remote_note(dc, CP_UI_WIDTH, CP_UI_HEIGHT);
+        return;
+    }
     const cp_xmb_setting_t *picker = active_picker();
     int preview = s_world.preview_value;
     cp_ui_scene_draw(&s_scene, dc);
@@ -2018,6 +2069,10 @@ static void draw_ext_note_shelf(const mu_dc_t *dc) {
 }
 
 static void draw_external(const mu_dc_t *dc) {
+    if (s_remote_note.visible) {
+        draw_remote_note(dc, CP_UI_EXT_WIDTH, CP_UI_EXT_HEIGHT);
+        return;
+    }
     const cp_xmb_setting_t *picker = active_picker();
     cp_ui_scene_draw(&s_ext_scene, dc);
     switch (s_world.screen) {
@@ -2234,6 +2289,73 @@ void cp_ui_sync(const cp_world_t *w, const cp_note_t *note, cp_xmb_t xmb) {
         mu_obj_invalidate(s_screen);
         mu_unlock();
     }
+}
+
+static void invalidate_remote_note(void) {
+    mu_obj_invalidate(s_screen);
+    cp_ui_ext_refresh();
+}
+
+void cp_ui_remote_note_begin(const char *source, bool watching) {
+    if (s_screen && mu_lock(200)) {
+        cp_remote_note_begin(&s_remote_note, source, watching);
+        invalidate_remote_note();
+        mu_unlock();
+    }
+}
+
+void cp_ui_remote_note_log(const char *text) {
+    if (s_screen && mu_lock(200)) {
+        cp_remote_note_log(&s_remote_note, text);
+        if (s_remote_note.visible)
+            invalidate_remote_note();
+        mu_unlock();
+    }
+}
+
+void cp_ui_remote_note_finish(bool ok, const char *out, const char *result) {
+    if (s_screen && mu_lock(200)) {
+        cp_remote_note_finish(&s_remote_note, ok, out, result);
+        if (s_remote_note.visible)
+            invalidate_remote_note();
+        mu_unlock();
+    }
+}
+
+void cp_ui_remote_note_clear(void) {
+    if (s_screen && mu_lock(200)) {
+        memset(&s_remote_note, 0, sizeof(s_remote_note));
+        invalidate_remote_note();
+        mu_unlock();
+    }
+}
+
+bool cp_ui_remote_note_key(cp_key_t key) {
+    if (!s_screen)
+        return false;
+    /* Visibility and keys are modified only by the main task. */
+    if (key == CP_KEY_PC_NOTE) {
+        if (mu_lock(200)) {
+            if (s_remote_note.status != CP_REMOTE_EMPTY) {
+                s_remote_note.visible = true;
+                invalidate_remote_note();
+            }
+            mu_unlock();
+        }
+        return true;
+    }
+    if (!s_remote_note.visible)
+        return false;
+    if (mu_lock(200)) {
+        int scroll = key == CP_KEY_UP ? -1 : key == CP_KEY_DOWN ? 1 : 0;
+        bool toggle = key == CP_KEY_ENTER || key == CP_KEY_LEFT || key == CP_KEY_RIGHT;
+        bool close = key == CP_KEY_BACK;
+        cp_remote_note_key(&s_remote_note, scroll, toggle, close, REMOTE_COLUMNS);
+        if (scroll || toggle || close)
+            invalidate_remote_note();
+        mu_unlock();
+    }
+    return true;
 }
 
 size_t cp_ui_avatar_bytes(void) { return s_stage ? sizeof(*s_stage) : 0; }

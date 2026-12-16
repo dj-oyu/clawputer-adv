@@ -548,6 +548,7 @@ static bool emit_watch_notification(const char *message, void *user) {
     }
     g_watch_notify_at = now + WATCH_NOTIFY_INTERVAL_MS;
     cp_ui_notify(CP_NOTIFY_INFO, message);
+    cp_ui_remote_note_log(message);
     char escaped[6u * CP_QJS_MAX_NOTIFY_BYTES + 1u];
     json_escape(message, escaped, sizeof(escaped));
     printf("CPJSON:{\"tag\":\"WATCH_NOTIFY\",\"message\":\"%s\"}\n", escaped);
@@ -557,6 +558,8 @@ static bool emit_watch_notification(const char *message, void *user) {
 
 static void emit_watch_result(void) {
     const cp_qjs_result_t *result = &g_watch_result;
+    cp_ui_remote_note_finish(result->ok, result->stdout_buf,
+                             result->ok ? result->value : result->error);
     char escaped[6u * CP_QJS_MAX_ERROR_LEN + 1u];
     json_escape(result->ok ? result->value : result->error, escaped, sizeof(escaped));
     printf("CPJSON:{\"tag\":\"WATCH_DONE\",\"ok\":%s,\"timed_out\":%s,"
@@ -1002,6 +1005,9 @@ static bool handle_note_key(cp_world_t *w, cp_key_event_t event) {
 }
 
 static bool handle_key(cp_world_t *w, cp_key_event_t event) {
+    if (cp_ui_remote_note_key(event.key)) {
+        return true;
+    }
     if (event.key == CP_KEY_FN_ENTER) {
         event.key =
             w->screen == CP_SCREEN_NOTE && !w->music_hud ? CP_KEY_NOTE_RUN_NEXT : CP_KEY_ENTER;
@@ -1225,6 +1231,7 @@ static cp_key_event_t parse_emu_key(const char *line) {
         [CP_KEY_NOTE_SAVE] = "SAVE",
         [CP_KEY_NOTE_IME] = "IME",
         [CP_KEY_FN_ENTER] = "FNENTER",
+        [CP_KEY_PC_NOTE] = "PCNOTE",
     };
     char name[8];
     char extra;
@@ -1364,6 +1371,7 @@ static void handle_line(cp_world_t *w, char *line) {
         if (active) {
             emit_watch_result();
         }
+        cp_ui_remote_note_clear();
         emit_state("reset", true, w);
         return;
     }
@@ -1382,6 +1390,7 @@ static void handle_line(cp_world_t *w, char *line) {
             emit_state(cmd, false, w);
             return;
         }
+        cp_ui_remote_note_begin(js_source, true);
         g_watch_notify_at = 0u;
         cp_qjs_opts_t opts = {
             .timeout_ms = WATCH_TIMEOUT_MS,
@@ -1456,6 +1465,10 @@ static void handle_line(cp_world_t *w, char *line) {
             emit_qjs_eval(false, &err_res, w);
             return;
         }
+        bool show_receipt = g_watch == NULL;
+        if (show_receipt) {
+            cp_ui_remote_note_begin(js_source, false);
+        }
         if (w->screen != CP_SCREEN_NOTE) {
             cp_apply(w, (cp_event_t){CP_EV_OPEN_NOTE, 0, 0});
         }
@@ -1466,6 +1479,9 @@ static void handle_line(cp_world_t *w, char *line) {
         bool ok = cp_qjs_eval(w, CP_QJS_NOTE, js_source, NULL, &res);
         notify_pin_guard(w, blocked);
         sync_watch_world(w);
+        if (show_receipt) {
+            cp_ui_remote_note_finish(ok, res.stdout_buf, ok ? res.value : res.error);
+        }
         emit_qjs_eval(ok, &res, w);
         return;
     }

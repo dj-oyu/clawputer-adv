@@ -159,6 +159,9 @@ static cp_key_event_t decode_key(uint8_t event) {
     if (opt_held && (ch == 'l' || ch == 'L')) {
         key = CP_KEY_EXT_LCD;
     }
+    if (opt_held && (ch == 'p' || ch == 'P')) {
+        key = CP_KEY_PC_NOTE;
+    }
     if (opt_held && (ch == 'j' || ch == 'J')) {
         key = CP_KEY_NOTE_IME;
     }

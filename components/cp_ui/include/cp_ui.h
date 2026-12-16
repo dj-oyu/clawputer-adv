@@ -153,6 +153,12 @@ esp_err_t cp_ui_init(esp_lcd_panel_handle_t panel, esp_lcd_panel_io_handle_t io,
 
 /* Push a snapshot of the world, editor, and menu, then invalidate the mu screen. */
 void cp_ui_sync(const cp_world_t *w, const cp_note_t *note, cp_xmb_t xmb);
+/* Transient, read-only Notes receipt for PC-submitted JavaScript. */
+void cp_ui_remote_note_begin(const char *source, bool watching);
+void cp_ui_remote_note_log(const char *text);
+void cp_ui_remote_note_finish(bool ok, const char *out, const char *result);
+void cp_ui_remote_note_clear(void);
+bool cp_ui_remote_note_key(cp_key_t key);
 
 /* Push latest IME composition / candidate overlay snapshot and invalidate. */
 void cp_ui_sync_ime(const cp_ui_ime_state_t *ime);

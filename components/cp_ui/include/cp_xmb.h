@@ -26,6 +26,7 @@ typedef enum {
     CP_KEY_NOTE_NAMES,
     CP_KEY_NOTE_RESET,
     CP_KEY_FN_ENTER,
+    CP_KEY_PC_NOTE,
 } cp_key_t;
 
 typedef struct {
