@@ -92,6 +92,18 @@ UARTの `HW_STATE` でも選択位置、各プローブの結果と所要時間�
 音声タスクを分け、ノートのJavaScript実行中も再生を続けます。実行に必要なメモリが足りない場合は、再生位置を保存してデコーダーと音声タスクを解放し、処理完了後に再開します。
 デコーダーの解放中にMusic HUDで曲を送ると、処理完了後に選び直した曲を先頭から再生します。曲が1件だけのフォルダでは、曲送りで再生位置を巻き戻しません。
 
+## PCからUSBでJSファイルを試す
+
+WindowsでCardputer ADVをUSB接続し、Brokerやシリアルモニターがポートを使用していないときに実行します。初回だけPython環境に pyserial を用意してください（python -m pip install pyserial）。
+
+```powershell
+python tools\clawputer_run.py --port COM3 .\test.js
+```
+
+UTF-8で最大4,095バイト。ファームへの再書き込みは不要で、変更したファイルをコマンドでもう一度送れます。既存のUSBコンソールの `EVAL_B64` を使い、保存コマンドは送信しません。評価時に本体はNotes画面へ切り替わり、結果・`console.log()` はPCに返ります。JS自体が持つGPIO等の副作用までは止めないので、自分が確認したスクリプトを使ってください。応答が途切れた場合は自動再送しません。
+
+ホストをテストするには `python -m unittest discover -s tools -p test_clawputer_run.py` を実行します。
+
 ## UARTからJS監視を試す
 
 `WATCH_START_B64 <Base64のUTF-8ソース>` で監視を1件開始できます。監視中も
